@@ -285,8 +285,35 @@ jest.mock('../../contexts/ChatWorkspaceViewerContext', () => ({
   ChatWorkspaceViewerProvider: ({ children }: any) => <>{children}</>,
   useChatWorkspaceViewer: () => ({ session: null }),
 }));
+jest.mock('../../contexts/CodingWorkspaceBrowserContext', () => ({
+  CodingWorkspaceBrowserProvider: ({ children }: any) => <>{children}</>,
+  useCodingWorkspaceBrowser: () => ({
+    open: false,
+    workspacePath: null,
+    selectedPath: null,
+    pendingChanges: [],
+    bashApprovals: [],
+    openBrowser: () => undefined,
+    closeBrowser: () => undefined,
+    selectFile: () => undefined,
+    liveContents: {},
+    upsertPendingChange: () => undefined,
+    rejectChange: () => undefined,
+    rejectAll: () => undefined,
+    acceptChange: async () => ({ ok: true }),
+    acceptAll: async () => ({ ok: true }),
+    respondBashApproval: () => undefined,
+    refreshToken: 0,
+    bumpRefresh: () => undefined,
+  }),
+}));
 jest.mock('../../components/chat/ChatWorkspaceViewerOverlay', () => ({
   __esModule: true,
+  default: () => null,
+}));
+jest.mock('../../components/coding/CodingWorkspaceBrowser', () => ({
+  __esModule: true,
+  CodingWorkbenchSplit: ({ children }: any) => <>{children}</>,
   default: () => null,
 }));
 jest.mock('../../mcp/components/McpToolCallsPanel', () => ({

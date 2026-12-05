@@ -47,6 +47,8 @@ import {
   Code as GearMenuCodingIcon,
   Bolt as FastModeIcon,
   AutoAwesome as AutoModeIcon,
+  TuneOutlined as ProjectInstructionsIcon,
+  DescriptionOutlined as ProjectFilesIcon,
 } from '@mui/icons-material';
 import {
   PROJECT_ICON_MAP as projectIconMap,
@@ -56,6 +58,9 @@ import { useAppContext, useAppActions, chatIsListedInAllChatsSection } from '../
 import { useSocket } from '../contexts/SocketContext';
 import VoiceChatDialog from '../components/VoiceChatDialog';
 import ChatInputBar from '../components/ChatInputBar';
+import RenameProjectModal from '../components/RenameProjectModal';
+import ProjectInstructionsModal from '../components/ProjectInstructionsModal';
+import ProjectFilesModal from '../components/ProjectFilesModal';
 import { ASTRA_INSERT_CHAT_TEXT, ASTRA_INSERT_CHAT_TEXT_KEY } from '../components/right_bar';
 import ChatInputStatusCluster from '../components/ChatInputStatusCluster';
 import ChatGearAgentsPanel from '../components/ChatGearAgentsPanel';
@@ -149,7 +154,7 @@ export default function ProjectPage({ sidebarOpen = true, sidebarHidden = false 
   const navigate = useNavigate();
   const theme = useTheme();
   const { state } = useAppContext();
-  const { getProjectById, setCurrentChat, createChat, moveChatToProject, updateChatTitle, deleteChat, archiveChat, getChatById, moveChatToFolder, togglePinInProject, showNotification } = useAppActions();
+  const { getProjectById, setCurrentChat, createChat, moveChatToProject, updateChatTitle, deleteChat, archiveChat, getChatById, moveChatToFolder, togglePinInProject, showNotification, updateProject } = useAppActions();
   const { sendMessage, isConnected, isConnecting } = useSocket();
   const [chatsExpanded, setChatsExpanded] = useState(true);
   const [inputMessage, setInputMessage] = useState('');
@@ -234,6 +239,9 @@ export default function ProjectPage({ sidebarOpen = true, sidebarHidden = false 
   const [gearToolsMenuWidthPx, setGearToolsMenuWidthPx] = useState<number | null>(null);
   const [gearToolsPaperHeightPx, setGearToolsPaperHeightPx] = useState<number | null>(null);
   const [showVoiceDialog, setShowVoiceDialog] = useState(false);
+  const [showRenameProjectModal, setShowRenameProjectModal] = useState(false);
+  const [showInstructionsModal, setShowInstructionsModal] = useState(false);
+  const [showFilesModal, setShowFilesModal] = useState(false);
   const [chatInputStyle, setChatInputStyle] = useState<'compact' | 'classic'>(() =>
     (localStorage.getItem('chat_input_style') as 'compact' | 'classic') || 'compact'
   );
@@ -810,18 +818,84 @@ export default function ProjectPage({ sidebarOpen = true, sidebarHidden = false 
           zIndex: 1,
         }}
       >
-        {/* Заголовок проекта */}
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 4 }}>
-          {renderProjectIcon()}
-          <Typography
-            variant="h4"
+        {/* Заголовок проекта: название слева, инструкции и файлы справа */}
+        <Box
+          sx={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            width: '100%',
+            maxWidth: '800px',
+            mb: 4,
+            gap: 2,
+          }}
+        >
+          <Box
+            onClick={() => setShowRenameProjectModal(true)}
+            role="button"
+            tabIndex={0}
+            aria-label="Изменить название проекта"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setShowRenameProjectModal(true);
+              }
+            }}
             sx={{
-              fontWeight: 600,
-              color: theme.palette.mode === 'dark' ? 'white' : '#333',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 1.5,
+              minWidth: 0,
+              cursor: 'pointer',
+              borderRadius: 1,
+              '&:hover': { opacity: 0.85 },
             }}
           >
-            {project.name}
-          </Typography>
+            {renderProjectIcon()}
+            <Typography
+              variant="h4"
+              sx={{
+                fontWeight: 600,
+                color: theme.palette.mode === 'dark' ? 'white' : '#333',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {project.name}
+            </Typography>
+          </Box>
+
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexShrink: 0 }}>
+            <Tooltip title="Инструкции по проекту">
+              <IconButton
+                aria-label="Инструкции по проекту"
+                onClick={() => setShowInstructionsModal(true)}
+                sx={{
+                  color: theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.85)' : 'rgba(0,0,0,0.7)',
+                  '&:hover': {
+                    backgroundColor: theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)',
+                  },
+                }}
+              >
+                <ProjectInstructionsIcon />
+              </IconButton>
+            </Tooltip>
+            <Tooltip title="Файлы">
+              <IconButton
+                aria-label="Файлы"
+                onClick={() => setShowFilesModal(true)}
+                sx={{
+                  color: theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.85)' : 'rgba(0,0,0,0.7)',
+                  '&:hover': {
+                    backgroundColor: theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)',
+                  },
+                }}
+              >
+                <ProjectFilesIcon />
+              </IconButton>
+            </Tooltip>
+          </Box>
         </Box>
 
         {/* Объединенное поле ввода с кнопками */}
@@ -1457,6 +1531,25 @@ export default function ProjectPage({ sidebarOpen = true, sidebarHidden = false 
         <VoiceChatDialog
           open={showVoiceDialog}
           onClose={() => setShowVoiceDialog(false)}
+        />
+
+        <RenameProjectModal
+          open={showRenameProjectModal}
+          onClose={() => setShowRenameProjectModal(false)}
+          project={project}
+          onSave={(id, name) => updateProject(id, { name })}
+        />
+        <ProjectInstructionsModal
+          open={showInstructionsModal}
+          onClose={() => setShowInstructionsModal(false)}
+          project={project}
+          onSave={(id, instructions) => updateProject(id, { instructions })}
+        />
+        <ProjectFilesModal
+          open={showFilesModal}
+          onClose={() => setShowFilesModal(false)}
+          knowledgeBaseIds={project.knowledgeBaseIds || []}
+          knowledgeBasesEnabled={Boolean(project.knowledgeBasesEnabled)}
         />
 
         {/* Диалог подтверждения удаления (как в сайдбаре) */}

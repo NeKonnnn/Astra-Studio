@@ -3,41 +3,28 @@ import { Transition } from 'react-transition-group';
 import type { TransitionProps } from '@mui/material/transitions';
 import useForkRef from '@mui/utils/useForkRef';
 import getReactElementRef from '@mui/utils/getReactElementRef';
+import {
+  MODAL_FLY_CENTER_TRANSFORM,
+  MODAL_FLY_CORNER_TRANSFORM,
+  MODAL_FLY_DURATION_MS,
+  MODAL_FLY_EASE_ENTER,
+  MODAL_FLY_EASE_EXIT,
+  MODAL_FLY_EXIT_TRANSFORM,
+  buildModalFlyTransformOrigin,
+  getModalFlyCornerTransformOrigin,
+  modalFlyOpacityDurationMs,
+} from '../../constants/modalAnimations';
+import { getModalFlyOriginPoint, type ModalFlyOriginPoint } from '../../utils/modalFlyOrigin';
 
-/** Длительность «улёта» диалога в левый нижний угол (мс). */
-export const DIALOG_FLY_TO_CORNER_MS = 360;
+/** @deprecated Используйте MODAL_FLY_DURATION_MS из constants/modalAnimations. */
+export const DIALOG_FLY_TO_CORNER_MS = MODAL_FLY_DURATION_MS;
 
-const CORNER_OFFSET_PX = 36;
-
-const CORNER_TRANSFORM = `translate(calc(-50vw + ${CORNER_OFFSET_PX}px), calc(50vh - ${CORNER_OFFSET_PX}px)) scale(0.04)`;
-const CENTER_TRANSFORM = 'translate(0, 0) scale(1)';
-
-const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
-const EASE_IN = 'cubic-bezier(0.55, 0.055, 0.675, 0.19)';
-
-const styles: Record<string, React.CSSProperties> = {
-  entering: {
-    transform: CENTER_TRANSFORM,
-    opacity: 1,
-  },
-  entered: {
-    transform: CENTER_TRANSFORM,
-    opacity: 1,
-  },
-  exiting: {
-    transform: CORNER_TRANSFORM,
-    opacity: 0,
-  },
-  exited: {
-    transform: CORNER_TRANSFORM,
-    opacity: 0,
-  },
-};
-
-const hiddenStyles: React.CSSProperties = {
-  transform: CORNER_TRANSFORM,
-  opacity: 0,
-  visibility: 'hidden',
+type FlyAnchor = {
+  /** Стартовый/финальный схлопнутый transform. */
+  fromTransform: string;
+  /** Точка роста/сжатия — центр кнопки в координатах viewport. */
+  transformOrigin: string;
+  origin: ModalFlyOriginPoint | null;
 };
 
 function reflow(node: HTMLElement) {
@@ -57,14 +44,34 @@ function durationFor(
   }
   if (typeof timeout === 'number') return timeout;
   if (timeout && typeof timeout === 'object') {
-    return timeout[mode] ?? DIALOG_FLY_TO_CORNER_MS;
+    return timeout[mode] ?? MODAL_FLY_DURATION_MS;
   }
-  return DIALOG_FLY_TO_CORNER_MS;
+  return MODAL_FLY_DURATION_MS;
 }
 
 /**
- * Анимация MUI Dialog: появление из левого нижнего угла, исчезновение — «улёт» туда же.
- * React 19: обязательно nodeRef (без findDOMNode).
+ * Якорь у кнопки: scale вокруг transform-origin в точке клика.
+ * Dialog-container на весь viewport → px кнопки совпадают с origin контейнера.
+ */
+function resolveFlyAnchor(): FlyAnchor {
+  const origin = getModalFlyOriginPoint();
+  if (!origin) {
+    return {
+      fromTransform: MODAL_FLY_CORNER_TRANSFORM,
+      transformOrigin: getModalFlyCornerTransformOrigin(),
+      origin: null,
+    };
+  }
+  return {
+    fromTransform: MODAL_FLY_EXIT_TRANSFORM,
+    transformOrigin: buildModalFlyTransformOrigin(origin),
+    origin,
+  };
+}
+
+/**
+ * Анимация MUI Dialog в стиле Qwen Studio:
+ * окно растёт прямо от кнопки к центру и сжимается обратно к кнопке.
  */
 const DialogFlyToBottomLeftTransition = React.forwardRef(function DialogFlyToBottomLeftTransition(
   props: TransitionProps & { children: React.ReactElement },
@@ -82,7 +89,7 @@ const DialogFlyToBottomLeftTransition = React.forwardRef(function DialogFlyToBot
     onExited,
     onExiting,
     style,
-    timeout = DIALOG_FLY_TO_CORNER_MS,
+    timeout = MODAL_FLY_DURATION_MS,
     addEndListener,
     ...other
   } = props;
@@ -90,7 +97,42 @@ const DialogFlyToBottomLeftTransition = React.forwardRef(function DialogFlyToBot
   const nodeRef = React.useRef<HTMLElement | null>(null);
   const handleRef = useForkRef(nodeRef, getReactElementRef(children), ref);
 
-  /** MUI enter-колбэки требуют boolean; react-transition-group передаёт optional. */
+  const lockedAnchorRef = React.useRef<FlyAnchor | null>(null);
+  const wasInRef = React.useRef(false);
+  const isIn = Boolean(inProp);
+  if (isIn && !wasInRef.current) {
+    lockedAnchorRef.current = resolveFlyAnchor();
+  }
+  wasInRef.current = isIn;
+
+  const anchor = lockedAnchorRef.current ?? resolveFlyAnchor();
+  const { fromTransform, transformOrigin } = anchor;
+
+  const styles: Record<string, React.CSSProperties> = {
+    entering: {
+      transform: MODAL_FLY_CENTER_TRANSFORM,
+      opacity: 1,
+    },
+    entered: {
+      transform: MODAL_FLY_CENTER_TRANSFORM,
+      opacity: 1,
+    },
+    exiting: {
+      transform: fromTransform,
+      opacity: 0,
+    },
+    exited: {
+      transform: fromTransform,
+      opacity: 0,
+    },
+  };
+
+  const hiddenStyles: React.CSSProperties = {
+    transform: fromTransform,
+    opacity: 0,
+    visibility: 'hidden',
+  };
+
   const withEnterNode = (
     callback?: (node: HTMLElement, isAppearing: boolean) => void,
   ) => {
@@ -112,29 +154,37 @@ const DialogFlyToBottomLeftTransition = React.forwardRef(function DialogFlyToBot
   };
 
   const handleEnter = withEnterNode((node, isAppearing) => {
+    // Стартовый scale+origin уже в React-стилях `exited` (кадр у кнопки).
+    // Здесь только включаем transition — как в рабочем «вылете из угла».
+    node.style.transformOrigin = transformOrigin;
     reflow(node);
     const ms = durationFor(timeout, 'enter', style);
     const ease =
-      (typeof easing === 'object' ? easing.enter : easing) || EASE_OUT;
+      (typeof easing === 'object' ? easing.enter : easing) || MODAL_FLY_EASE_ENTER;
     node.style.transition = [
       `transform ${ms}ms ${ease}`,
-      `opacity ${Math.round(ms * 0.75)}ms ease`,
+      `opacity ${modalFlyOpacityDurationMs(ms)}ms ease`,
     ].join(', ');
     onEnter?.(node, isAppearing);
   });
 
   const handleExit = withExitNode((node) => {
+    const next = resolveFlyAnchor();
+    lockedAnchorRef.current = next;
+    node.style.transformOrigin = next.transformOrigin;
+
     const ms = durationFor(timeout, 'exit', style);
-    const ease = (typeof easing === 'object' ? easing.exit : easing) || EASE_IN;
+    const ease = (typeof easing === 'object' ? easing.exit : easing) || MODAL_FLY_EASE_EXIT;
     node.style.transition = [
       `transform ${ms}ms ${ease}`,
-      `opacity ${Math.round(ms * 0.75)}ms ease`,
+      `opacity ${modalFlyOpacityDurationMs(ms)}ms ease`,
     ].join(', ');
     onExit?.(node);
   });
 
   const handleExited = withExitNode((node) => {
     node.style.transition = '';
+    lockedAnchorRef.current = null;
     onExited?.(node);
   });
 
@@ -160,7 +210,6 @@ const DialogFlyToBottomLeftTransition = React.forwardRef(function DialogFlyToBot
       {...other}
     >
       {(state, childProps) => {
-        // React 19: cloneElement принимает ref; узкий тип только со style ломает tsc.
         const child = children as React.ReactElement<{
           style?: React.CSSProperties;
           ref?: React.Ref<unknown>;
@@ -172,13 +221,22 @@ const DialogFlyToBottomLeftTransition = React.forwardRef(function DialogFlyToBot
           state === 'exited' && !inProp
             ? hiddenStyles
             : styles[state] || styles.exited;
+
+        // На exit после handleExit якорь мог обновиться — для exiting берём актуальный from.
+        const liveFrom = lockedAnchorRef.current?.fromTransform ?? fromTransform;
+        const liveOrigin = lockedAnchorRef.current?.transformOrigin ?? transformOrigin;
+        const resolvedBase =
+          state === 'exiting' || state === 'exited'
+            ? { ...base, transform: liveFrom }
+            : base;
+
         return React.cloneElement(child, {
           style: {
-            transformOrigin: 'center center',
-            willChange: 'transform, opacity',
-            ...base,
-            ...style,
             ...child.props.style,
+            ...style,
+            transformOrigin: liveOrigin,
+            willChange: 'transform, opacity',
+            ...resolvedBase,
           },
           ref: handleRef,
           ...restChildProps,

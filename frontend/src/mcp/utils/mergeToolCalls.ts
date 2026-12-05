@@ -50,6 +50,7 @@ export function mergeMcpToolCalls(records: McpToolCallRecord[]): McpToolExecutio
           status: prev.status === 'completed' || prev.status === 'failed' ? prev.status : 'running',
           arguments: record.arguments ?? prev.arguments,
           started_at: record.timestamp ?? prev.started_at,
+          workspace: record.workspace ?? prev.workspace,
           ...pickScope(prev, record),
         };
         return;
@@ -65,6 +66,7 @@ export function mergeMcpToolCalls(records: McpToolCallRecord[]): McpToolExecutio
         status: 'running',
         arguments: record.arguments,
         started_at: record.timestamp,
+        workspace: record.workspace,
         agent_id: record.agent_id,
         agent_name: record.agent_name,
         chain_step_index: record.chain_step_index,
@@ -103,6 +105,7 @@ export function mergeMcpToolCalls(records: McpToolCallRecord[]): McpToolExecutio
       has_resource: record.has_resource ?? base.has_resource,
       ended_at: record.timestamp ?? base.ended_at,
       document_search: record.document_search ?? base.document_search,
+      workspace: record.workspace ?? base.workspace,
       ...pickScope(base, record),
     };
 

@@ -60,6 +60,14 @@ async def chat_completion(
                 detail=f"Model '{target}' is not loaded. Loaded: {loaded}",
             )
     try:
+        tools = request.tools
+        tool_choice = request.tool_choice
+        if tools:
+            logger.info(
+                "Chat request tools=%s tool_choice=%s",
+                [getattr(getattr(t, "function", None), "name", None) for t in tools],
+                tool_choice,
+            )
         if request.stream:
             # Потоковый режим - возвращаем StreamingResponse
             response_generator = await llama_service.generate_response(
@@ -69,6 +77,8 @@ async def chat_completion(
                 stream=True,
                 chat_model_id=request.model,
                 enable_thinking=enable_thinking,
+                tools=tools,
+                tool_choice=tool_choice,
             )
             return StreamingResponse(
                 response_generator,
@@ -83,6 +93,8 @@ async def chat_completion(
                 stream=False,
                 chat_model_id=request.model,
                 enable_thinking=enable_thinking,
+                tools=tools,
+                tool_choice=tool_choice,
             )
             logger.info("Chat request: Response generated successfully")
             return response

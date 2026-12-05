@@ -59,6 +59,9 @@ import SupportAssistantWidget from './support_assistant';
 import LiveSessionsPage from './liveSessions/LiveSessionsPage';
 import './App.css';
 import { MENU_ITEM_HOVER_DARK, MENU_ITEM_HOVER_LIGHT, MENU_BORDER_RADIUS_PX, MENU_ITEM_HOVER_RADIUS_PX, MENU_ITEM_HOVER_MARGIN_PX, MENU_MIN_WIDTH_PX, MENU_ICON_MIN_WIDTH, MENU_ICON_TO_TEXT_GAP_PX, MENU_ICON_FONT_SIZE_PX } from './constants/menuStyles';
+import { MODAL_DIALOG_TRANSITION_DURATION } from './constants/modalAnimations';
+import DialogFlyToBottomLeftTransition from './components/dialog/DialogFlyToBottomLeftTransition';
+import { installModalFlyOriginListener } from './utils/modalFlyOrigin';
 
 const MENU_ITEM_MARGIN = MENU_ITEM_HOVER_MARGIN_PX;
 const MENU_ITEM_RADIUS = MENU_ITEM_HOVER_RADIUS_PX;
@@ -111,6 +114,13 @@ const createAppTheme = (isDark: boolean) => createTheme({
         root: {
           boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
         },
+      },
+    },
+    // Все Dialog: вылет / улёт как в Qwen Studio (см. constants/modalAnimations)
+    MuiDialog: {
+      defaultProps: {
+        TransitionComponent: DialogFlyToBottomLeftTransition,
+        transitionDuration: MODAL_DIALOG_TRANSITION_DURATION,
       },
     },
     // Единый цвет подсветки при наведении + округлая подушечка (не во всю ширину)
@@ -254,6 +264,8 @@ function App() {
   >(undefined);
   const [settingsExpandModelFineTune, setSettingsExpandModelFineTune] = useState(false);
   const [settingsOpenImageComfyUi, setSettingsOpenImageComfyUi] = useState(false);
+
+  useEffect(() => installModalFlyOriginListener(), []);
 
   useEffect(() => {
     const onOpenSettings = () => setSettingsFromHotkeyOpen(true);

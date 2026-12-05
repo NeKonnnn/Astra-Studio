@@ -772,8 +772,6 @@ export default function ModelsSettings({
         onClose={() => setShowModelDialog(false)}
         maxWidth="md"
         fullWidth
-        TransitionComponent={undefined}
-        transitionDuration={0}
       >
         <DialogTitle>Выбор модели</DialogTitle>
         <DialogContent>

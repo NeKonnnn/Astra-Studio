@@ -5,6 +5,7 @@ import {
   MenuBook as MenuBookIcon,
   ImageOutlined as ImageGenIcon,
   VideocamOutlined as VideoGenIcon,
+  Code as CodingIcon,
 } from '@mui/icons-material';
 import AgentStatusIcon from '../icons/AgentIcon';
 import HubIcon from '../icons/McpIcon';
@@ -37,6 +38,10 @@ export interface ChatInputStatusClusterProps {
   artifactsTooltip?: string;
   /** Снять режим артефактов для чата (клик по иконке) */
   onArtifactsToggle?: () => void;
+  /** Coding agent включён для текущего чата */
+  codingActive?: boolean;
+  /** Снять Coding (клик по сегменту) */
+  onCodingToggle?: () => void;
 }
 
 export default function ChatInputStatusCluster({
@@ -57,6 +62,8 @@ export default function ChatInputStatusCluster({
   artifactsActive = false,
   artifactsTooltip = '',
   onArtifactsToggle,
+  codingActive = false,
+  onCodingToggle,
 }: ChatInputStatusClusterProps) {
   const theme = useTheme();
   const agentActive = Boolean(myAgentName);
@@ -65,6 +72,7 @@ export default function ChatInputStatusCluster({
   const knowledgeBasesActive = activeKnowledgeBases.length > 0;
   const generationActive = generationImageActive || generationVideoActive;
   const artifactsOn = Boolean(artifactsActive);
+  const codingOn = Boolean(codingActive);
 
   const mcpLabel = useMemo(() => {
     if (activeMcpServers.length === 0) return '';
@@ -148,6 +156,13 @@ export default function ChatInputStatusCluster({
           : artifactsTooltip || 'Режим артефактов включён.',
       );
     }
+    if (codingOn) {
+      parts.push(
+        onCodingToggle
+          ? 'Coding включён. Нажмите, чтобы отключить.'
+          : 'Coding включён.',
+      );
+    }
     return parts.join(' ');
   }, [
     libraryActive,
@@ -167,15 +182,30 @@ export default function ChatInputStatusCluster({
     artifactsOn,
     artifactsTooltip,
     onArtifactsToggle,
+    codingOn,
+    onCodingToggle,
   ]);
 
-  if (!libraryActive && !generationActive && !agentActive && !skillsActive && !knowledgeBasesActive && !mcpActive && !artifactsOn) return null;
+  if (
+    !libraryActive &&
+    !generationActive &&
+    !agentActive &&
+    !skillsActive &&
+    !knowledgeBasesActive &&
+    !mcpActive &&
+    !artifactsOn &&
+    !codingOn
+  ) {
+    return null;
+  }
 
   const borderC = alpha(theme.palette.primary.main, 0.4);
   const bg = alpha(theme.palette.primary.main, 0.12);
   const dividerColor = isDarkMode ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.18)';
 
-  const segments: Array<'library' | 'genImage' | 'genVideo' | 'agent' | 'skills' | 'knowledge-bases' | 'artifacts' | 'mcp'> = [];
+  const segments: Array<
+    'library' | 'genImage' | 'genVideo' | 'agent' | 'skills' | 'knowledge-bases' | 'artifacts' | 'mcp' | 'coding'
+  > = [];
   if (libraryActive) segments.push('library');
   if (generationImageActive) segments.push('genImage');
   if (generationVideoActive) segments.push('genVideo');
@@ -184,6 +214,7 @@ export default function ChatInputStatusCluster({
   if (knowledgeBasesActive) segments.push('knowledge-bases');
   if (artifactsOn) segments.push('artifacts');
   if (mcpActive) segments.push('mcp');
+  if (codingOn) segments.push('coding');
 
   const segmentButtonSx = {
     display: 'flex',
@@ -439,6 +470,43 @@ export default function ChatInputStatusCluster({
                     {mcpLabel}
                   </Typography>
                 ) : null}
+              </Box>
+            ) : null}
+            {seg === 'coding' ? (
+              <Box
+                component={onCodingToggle ? 'button' : 'div'}
+                type={onCodingToggle ? 'button' : undefined}
+                onClick={
+                  onCodingToggle
+                    ? (e: React.MouseEvent) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        onCodingToggle();
+                      }
+                    : undefined
+                }
+                sx={{
+                  ...segmentButtonSx,
+                  gap: 0.35,
+                  px: 0.75,
+                  cursor: onCodingToggle ? 'pointer' : 'default',
+                  maxWidth: 120,
+                  '&:hover': onCodingToggle ? { bgcolor: alpha(theme.palette.primary.main, 0.12) } : {},
+                }}
+              >
+                <CodingIcon sx={{ fontSize: '1.15rem', flexShrink: 0 }} />
+                <Typography
+                  variant="caption"
+                  sx={{
+                    fontWeight: 600,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    lineHeight: 1,
+                  }}
+                >
+                  Coding
+                </Typography>
               </Box>
             ) : null}
           </React.Fragment>

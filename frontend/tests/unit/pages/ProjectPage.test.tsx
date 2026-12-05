@@ -26,6 +26,7 @@ function reset() {
     moveChatToFolder: jest.fn(),
     togglePinInProject: jest.fn(),
     showNotification: jest.fn(),
+    updateProject: jest.fn(),
   };
   mock.socket = { sendMessage: jest.fn(async () => undefined), isConnected: true, isConnecting: false };
   mock.canUseAgents = true;
@@ -71,6 +72,39 @@ jest.mock('@/components/VoiceChatDialog', () => ({
       <button onClick={p.onClose}>voice-close</button>
     </div>
   ),
+}));
+jest.mock('@/components/RenameProjectModal', () => ({
+  __esModule: true,
+  default: (p: any) =>
+    p.open ? (
+      <div data-testid="rename-project-modal">
+        <button onClick={() => p.onSave(p.project?.id, 'Новое имя')}>rename-save</button>
+        <button onClick={p.onClose}>rename-close</button>
+      </div>
+    ) : null,
+}));
+jest.mock('@/components/ProjectInstructionsModal', () => ({
+  __esModule: true,
+  default: (p: any) =>
+    p.open ? (
+      <div data-testid="instructions-modal">
+        <button onClick={() => p.onSave(p.project?.id, 'prompt')}>instr-save</button>
+        <button onClick={p.onClose}>instr-close</button>
+      </div>
+    ) : null,
+}));
+jest.mock('@/components/ProjectFilesModal', () => ({
+  __esModule: true,
+  default: (p: any) =>
+    p.open ? (
+      <div
+        data-testid="files-modal"
+        data-kb-ids={JSON.stringify(p.knowledgeBaseIds || [])}
+        data-kb-enabled={String(Boolean(p.knowledgeBasesEnabled))}
+      >
+        <button onClick={p.onClose}>files-close</button>
+      </div>
+    ) : null,
 }));
 jest.mock('@/components/ChatInputBar', () => ({
   __esModule: true,
@@ -233,6 +267,25 @@ describe('ProjectPage', () => {
       renderPage();
       expect(screen.getByRole('heading', { name: 'Мой проект' })).toBeTruthy();
       expect(mock.actions.getProjectById).toHaveBeenCalledWith('p1');
+    });
+
+    it('клик по названию открывает модалку переименования; сохранение вызывает updateProject', () => {
+      renderPage();
+      fireEvent.click(screen.getByLabelText('Изменить название проекта'));
+      expect(screen.getByTestId('rename-project-modal')).toBeTruthy();
+      fireEvent.click(screen.getByText('rename-save'));
+      expect(mock.actions.updateProject).toHaveBeenCalledWith('p1', { name: 'Новое имя' });
+    });
+
+    it('кнопки «Инструкции» и «Файлы» открывают соответствующие модалки', () => {
+      renderPage();
+      fireEvent.click(screen.getByLabelText('Инструкции по проекту'));
+      expect(screen.getByTestId('instructions-modal')).toBeTruthy();
+      fireEvent.click(screen.getByText('instr-save'));
+      expect(mock.actions.updateProject).toHaveBeenCalledWith('p1', { instructions: 'prompt' });
+
+      fireEvent.click(screen.getByLabelText('Файлы'));
+      expect(screen.getByTestId('files-modal')).toBeTruthy();
     });
 
     it('без projectId в URL проект не запрашивается', () => {

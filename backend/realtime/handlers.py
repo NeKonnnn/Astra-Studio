@@ -1203,6 +1203,12 @@ def register_handlers(sio):
         if isinstance(data, dict):
             if data.get("conversation_id"):
                 payload["conversation_id"] = data.get("conversation_id")
+                try:
+                    from backend.coding_agent.bash_approval import get_bash_approval_broker
+
+                    get_bash_approval_broker().cancel_chat(str(data.get("conversation_id")))
+                except Exception:
+                    logger.debug("stop_generation: bash approval cancel failed", exc_info=True)
             if data.get("request_id"):
                 payload["request_id"] = data.get("request_id")
                 _finish_active_generation(data.get("request_id"), sid=sid)
@@ -1211,6 +1217,57 @@ def register_handlers(sio):
         else:
             _finish_active_generation(sid=sid)
         await sio.emit("generation_stopped", payload, room=_gen_room(sid, payload))
+
+    @sio.event
+    async def coding_bash_approval(sid, data):
+        """HITL ответ на bash_approval: allow_once | allow_session | allow_always | deny."""
+        try:
+            if not isinstance(data, dict):
+                await sio.emit(
+                    "chat_coding_event",
+                    {"type": "bash_approval_error", "error": "invalid payload"},
+                    room=sid,
+                )
+                return
+            approval_id = str(data.get("approval_id") or "").strip()
+            decision = str(data.get("decision") or "").strip()
+            chat_id = str(data.get("conversation_id") or data.get("chat_id") or "").strip() or None
+            if not approval_id or not decision:
+                await sio.emit(
+                    "chat_coding_event",
+                    {
+                        "type": "bash_approval_error",
+                        "error": "approval_id and decision required",
+                        "approval_id": approval_id or None,
+                    },
+                    room=sid,
+                )
+                return
+            from backend.coding_agent.bash_approval import get_bash_approval_broker
+
+            ok = get_bash_approval_broker().resolve(
+                approval_id,
+                decision,
+                chat_id=chat_id,
+            )
+            await sio.emit(
+                "chat_coding_event",
+                {
+                    "type": "bash_approval_ack",
+                    "approval_id": approval_id,
+                    "decision": decision,
+                    "ok": ok,
+                    "timestamp": datetime.now().isoformat(),
+                },
+                room=sid,
+            )
+        except Exception:
+            logger.exception("coding_bash_approval failed sid=%s", sid)
+            await sio.emit(
+                "chat_coding_event",
+                {"type": "bash_approval_error", "error": "internal error"},
+                room=sid,
+            )
 
     @sio.event
     async def resume_generations(sid, data):
@@ -3564,6 +3621,7 @@ async def _handle_direct(
 
         workspace_path = str(resolve_workspace_path(None) or "").strip()
     approved_plan = str(data.get("approved_plan") or "").strip() or None
+    review_mode = bool(data.get("review_mode"))
     coding_result = None
     coding_tool_events: list = []
     if not canned and coding_mode and current_user:
@@ -3577,8 +3635,11 @@ async def _handle_direct(
                 if _scope_agent_id is not None and event.get("agent_id") is None:
                     event["agent_id"] = _scope_agent_id
                 coding_tool_events.append(event)
-                # В общий UI tools (иерархия по scope), плюс coding-канал.
-                await sio.emit("chat_mcp_event", _stream_ids_payload(event), room=sid)
+                event_type = str(event.get("type") or "")
+                # В MCP-панель только реальные tool start/end.
+                # Иначе agent_step/content_delta становятся фейковыми «Выполняется tool… Input {}».
+                if event_type in ("mcp_tool_start", "mcp_tool_end"):
+                    await sio.emit("chat_mcp_event", _stream_ids_payload(event), room=sid)
                 if not suppress_ui_stream:
                     await sio.emit(
                         "chat_coding_event", _stream_ids_payload(event), room=sid
@@ -3604,6 +3665,7 @@ async def _handle_direct(
                     ),
                     room=sid,
                 )
+            allow_mcp_with_coding = bool(data.get("allow_mcp_with_coding", True))
             coding_result = await run_coding_for_chat(
                 user_message=user_message,
                 history=history,
@@ -3611,12 +3673,17 @@ async def _handle_direct(
                 model_path=eff_model_path,
                 workspace_path=workspace_path,
                 plan_mode=plan_mode,
+                review_mode=review_mode,
                 approved_plan=approved_plan,
                 temperature=agent_profile.get("temperature") or 0.7,
                 max_tokens=max(agent_profile.get("max_tokens") or 1024, 4096),
                 enable_thinking=enable_thinking,
                 emit_event=_coding_event_cb,
                 max_rounds=agent_profile.get("recursion_limit"),
+                chat_id=str(conversation_id) if conversation_id else None,
+                require_bash_approval=bool(data.get("bash_approval")) if data.get("bash_approval") is not None else None,
+                mcp_tool_ids=tool_ids if allow_mcp_with_coding else None,
+                mcp_user=current_user if allow_mcp_with_coding else None,
             )
             logger.info(
                 "Coding agent: done sid=%s mode=%s tool_calls_executed=%s iterations=%s plan_mode=%s",

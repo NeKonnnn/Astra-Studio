@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Box,
   CircularProgress,
@@ -20,6 +20,12 @@ import type { McpToolCallRecord, McpToolExecution } from '../types';
 import { downloadMcpFile } from '../api';
 import { buildMcpToolTree, mergeMcpToolCalls } from '../utils/mergeToolCalls';
 import { DocumentSearchPanel, type DocumentSearchTrace } from '../../components/DocumentSearchPanel';
+import { useCodingWorkspaceBrowser } from '../../contexts/CodingWorkspaceBrowserContext';
+import {
+  resolveWorkspaceForChat,
+  resolveWorkspaceForOpen,
+  setGlobalDefaultWorkspace,
+} from '../../coding/workspaceStorage';
 
 /** Backend шлёт unix-секунды; Date.now() — миллисекунды. */
 function toStartedAtMs(startedAt: number | undefined): number | null {
@@ -175,7 +181,13 @@ function CodeBlock({ children, maxHeight = 280 }: { children: string; maxHeight?
   );
 }
 
-function ArgsKeyValue({ args }: { args: Record<string, unknown> }) {
+function ArgsKeyValue({
+  args,
+  onOpenPath,
+}: {
+  args: Record<string, unknown>;
+  onOpenPath?: (path: string) => void;
+}) {
   const entries = Object.entries(args);
   if (!entries.length) {
     return (
@@ -186,29 +198,56 @@ function ArgsKeyValue({ args }: { args: Record<string, unknown> }) {
   }
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.35, px: 0.5 }}>
-      {entries.map(([key, value]) => (
-        <Box key={key} sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
-          <Typography
-            variant="caption"
-            sx={{
-              fontWeight: 600,
-              color: 'text.secondary',
-              flexShrink: 0,
-              minWidth: 72,
-            }}
-          >
-            {key}
-          </Typography>
-          <Typography
-            variant="caption"
-            sx={{ color: 'text.primary', wordBreak: 'break-word', lineHeight: 1.45 }}
-          >
-            {typeof value === 'object' && value !== null
-              ? JSON.stringify(value)
-              : String(value ?? '')}
-          </Typography>
-        </Box>
-      ))}
+      {entries.map(([key, value]) => {
+        const isPathKey = key === 'path' || key === 'file' || key === 'filename';
+        const text =
+          typeof value === 'object' && value !== null
+            ? JSON.stringify(value)
+            : String(value ?? '');
+        const clickable = Boolean(onOpenPath && isPathKey && text.trim());
+        return (
+          <Box key={key} sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+            <Typography
+              variant="caption"
+              sx={{
+                fontWeight: 600,
+                color: 'text.secondary',
+                flexShrink: 0,
+                minWidth: 72,
+              }}
+            >
+              {key}
+            </Typography>
+            {clickable ? (
+              <Link
+                component="button"
+                type="button"
+                variant="caption"
+                underline="hover"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenPath?.(text.trim());
+                }}
+                sx={{
+                  textAlign: 'left',
+                  wordBreak: 'break-word',
+                  lineHeight: 1.45,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                }}
+              >
+                {text}
+              </Link>
+            ) : (
+              <Typography
+                variant="caption"
+                sx={{ color: 'text.primary', wordBreak: 'break-word', lineHeight: 1.45 }}
+              >
+                {text}
+              </Typography>
+            )}
+          </Box>
+        );
+      })}
     </Box>
   );
 }
@@ -273,6 +312,29 @@ function McpToolCallRow({
     !Array.isArray(execution.arguments)
       ? execution.arguments
       : null;
+
+  const { openBrowser, workspacePath } = useCodingWorkspaceBrowser();
+  const codingPath =
+    execution.server_id === 'coding' && argsObj && typeof argsObj.path === 'string'
+      ? String(argsObj.path).trim()
+      : '';
+  const handleOpenCodingPath = (path: string) => {
+    if (!path) return;
+    const hint =
+      (typeof execution.workspace === 'string' && execution.workspace.trim()) ||
+      (argsObj && typeof argsObj.workspace === 'string' ? String(argsObj.workspace).trim() : '') ||
+      workspacePath ||
+      resolveWorkspaceForChat(undefined) ||
+      null;
+    void (async () => {
+      const ws = await resolveWorkspaceForOpen(undefined, hint);
+      if (!ws) {
+        console.warn('Coding Open: workspace не найден. Задайте путь в Инструменты → Coding.');
+        return;
+      }
+      openBrowser(ws, path);
+    })();
+  };
 
   const resultRaw = execution.result ?? execution.result_preview ?? execution.error ?? '';
   const resultText = formatJsonBlock(resultRaw);
@@ -408,8 +470,30 @@ function McpToolCallRow({
                 → {serverLabel}
               </Typography>
             ) : null}
+            {codingPath ? (
+              <Box sx={{ px: 0.5, mb: 0.5 }}>
+                <Link
+                  component="button"
+                  type="button"
+                  variant="caption"
+                  underline="hover"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleOpenCodingPath(codingPath);
+                  }}
+                  sx={{
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                  }}
+                >
+                  Open {codingPath}
+                </Link>
+              </Box>
+            ) : null}
             {argsObj ? (
-              <ArgsKeyValue args={argsObj} />
+              <ArgsKeyValue
+                args={argsObj}
+                onOpenPath={execution.server_id === 'coding' ? handleOpenCodingPath : undefined}
+              />
             ) : (
               <CodeBlock>{formatJsonBlock(execution.arguments ?? {})}</CodeBlock>
             )}
@@ -486,6 +570,16 @@ function McpToolCallRow({
 }
 
 /** Панель MCP/native/subagent: компактные строки + группа Exploring/Explored. */
+function extractWorkspaceHint(ex: McpToolExecution): string | null {
+  if (typeof ex.workspace === 'string' && ex.workspace.trim()) return ex.workspace.trim();
+  if (ex.server_id === 'coding' && ex.tool === 'get_workspace') {
+    const raw = String(ex.result || ex.result_preview || '').trim();
+    const first = raw.split(/\r?\n/)[0]?.trim() || '';
+    if (first.startsWith('/') || /^[A-Za-z]:[\\/]/.test(first)) return first;
+  }
+  return null;
+}
+
 export default function McpToolCallsPanel({
   toolCalls,
   serverLabels,
@@ -496,6 +590,17 @@ export default function McpToolCallsPanel({
     [toolCalls, nested],
   );
   const [groupOpen, setGroupOpen] = useState(true);
+
+  // Запомнить workspace из get_workspace / событий coding — иначе Open file молча no-op.
+  useEffect(() => {
+    for (const ex of executions) {
+      const hint = extractWorkspaceHint(ex);
+      if (hint) {
+        setGlobalDefaultWorkspace(hint);
+        break;
+      }
+    }
+  }, [executions]);
 
   if (!executions.length) return null;
 

@@ -170,10 +170,14 @@ class VLLMHandler(BaseLLMHandler):
         stream: bool = False,
         chat_model_id: Optional[str] = None,
         enable_thinking: Optional[bool] = None,
+        tools: Optional[List[Any]] = None,
+        tool_choice: Optional[Union[str, Dict[str, Any]]] = None,
     ) -> Union[ChatResponse, AsyncGenerator[str, None]]:
         """Универсальный метод для генерации ответа через vLLM."""
         _ = chat_model_id
         _ = enable_thinking
+        _ = tools
+        _ = tool_choice
         if not self.is_loaded():
             raise ValueError("Model not loaded")
 

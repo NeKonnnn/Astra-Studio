@@ -630,8 +630,6 @@ export default function VoiceChatDialog({ open, onClose }: VoiceChatDialogProps)
       onClose={onClose}
       maxWidth="md"
       fullWidth
-      TransitionComponent={undefined}
-      transitionDuration={0}
       PaperProps={{ sx: { bgcolor: 'background.paper', borderRadius: 3 } }}
     >
       <DialogTitle sx={{ textAlign: 'center', pb: 1 }}>

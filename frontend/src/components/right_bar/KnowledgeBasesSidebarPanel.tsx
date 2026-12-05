@@ -469,7 +469,11 @@ export default function KnowledgeBasesSidebarPanel({
 
   useEffect(() => {
     const onOpen = (e: Event) => {
-      const detail = (e as CustomEvent<{ kbId?: number }>).detail;
+      const detail = (e as CustomEvent<{ kbId?: number; create?: boolean }>).detail;
+      if (detail?.create) {
+        resetNew();
+        return;
+      }
       const id = detail?.kbId;
       if (typeof id === 'number' && Number.isFinite(id) && id > 0) {
         void loadKbById(id);

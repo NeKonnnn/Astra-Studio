@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional, Union, AsyncGenerator
-from app.models.schemas import ChatResponse, Message
+from app.models.schemas import ChatResponse, Message  # noqa: F401 — Message used by subclasses
 
 logger = None
 
@@ -33,6 +33,8 @@ class BaseLLMHandler(ABC):
         stream: bool = False,
         chat_model_id: Optional[str] = None,
         enable_thinking: Optional[bool] = None,
+        tools: Optional[List[Any]] = None,
+        tool_choice: Optional[Union[str, Dict[str, Any]]] = None,
     ) -> Union[ChatResponse, AsyncGenerator[str, None]]:
         """Универсальный метод для генерации ответа."""
         pass

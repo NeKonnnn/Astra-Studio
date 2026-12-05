@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -32,8 +33,47 @@ Rules:
 - Avoid bash redirects/heredocs for edits when a dedicated tool exists.
 - Paths may be relative to the workspace or absolute but MUST stay inside it.
 - In Plan mode you can only inspect (read/search); propose a plan, do not mutate files or run bash.
+- In BUILD, file writes/edits/deletes are staged for user Accept/Reject (not flushed to disk yet).
+  Prefer dedicated file tools over bash for edits so the user can review diffs.
 - Keep tool outputs concise; do not dump huge files unless necessary.
+- For multi-file projects: call write_file for EVERY source file with real code.
+  Do NOT stop after creating a package folder / empty __init__.py.
+  Do NOT only describe the structure in chat — create the files via tools first, then briefly summarize.
 """
+
+# Overlay value None means "staged delete".
+FileOverlay = Dict[str, Optional[str]]
+
+
+def _ws_path(workspace: str) -> Path:
+    return Path(workspace).resolve(strict=False)
+
+
+def _rel_of(workspace: str, path: Path) -> str:
+    return path.relative_to(_ws_path(workspace)).as_posix()
+
+
+def _overlay_get(overlay: Optional[FileOverlay], rel: str) -> tuple[bool, Optional[str]]:
+    """Returns (hit, content). hit=True and content=None means deleted."""
+    if overlay is None or rel not in overlay:
+        return False, None
+    return True, overlay[rel]
+
+
+def _read_text_resolved(
+    workspace: str,
+    path: Path,
+    overlay: Optional[FileOverlay],
+) -> tuple[str, str]:
+    rel = _rel_of(workspace, path)
+    hit, content = _overlay_get(overlay, rel)
+    if hit:
+        if content is None:
+            raise FileNotFoundError(f"Staged delete: {rel}")
+        return content, rel
+    if not path.exists():
+        raise FileNotFoundError(f"Не найдено: {rel}")
+    return path.read_text(encoding="utf-8", errors="replace"), rel
 
 
 def openai_tool_schemas() -> List[Dict[str, Any]]:
@@ -308,6 +348,25 @@ def _unified_diff(old: str, new: str, path: str) -> str:
     return "\n".join(diff_lines)
 
 
+def _diff_stats(old: str, new: str) -> Dict[str, int]:
+    old_lines = old.splitlines()
+    new_lines = new.splitlines()
+    added = removed = 0
+    for line in difflib.unified_diff(old_lines, new_lines, lineterm=""):
+        if line.startswith("+++") or line.startswith("---") or line.startswith("@@"):
+            continue
+        if line.startswith("+"):
+            added += 1
+        elif line.startswith("-"):
+            removed += 1
+    return {
+        "lines_added": added,
+        "lines_removed": removed,
+        "bytes_before": len(old.encode("utf-8")),
+        "bytes_after": len(new.encode("utf-8")),
+    }
+
+
 def _tool_ok(text: str, **extra: Any) -> Dict[str, Any]:
     out: Dict[str, Any] = {"ok": True, "output": _truncate(text)}
     out.update(extra)
@@ -318,52 +377,146 @@ def _tool_err(msg: str) -> Dict[str, Any]:
     return {"ok": False, "error": msg, "output": msg}
 
 
+def _arg_path(args: Dict[str, Any]) -> Optional[str]:
+    raw = args.get("path")
+    if raw is None:
+        return None
+    text = str(raw).strip().replace("\\", "/")
+    return text or None
+
+
+def _log_tool_outcome(
+    tool: str,
+    *,
+    workspace: str,
+    plan_mode: bool,
+    review_mode: bool,
+    args: Dict[str, Any],
+    result: Dict[str, Any],
+    duration_ms: int,
+) -> None:
+    path = result.get("path") or _arg_path(args)
+    ok = bool(result.get("ok"))
+    staged = bool(result.get("staged"))
+    created = result.get("created")
+    changed = result.get("changed")
+    action = result.get("action")
+    lines_added = result.get("lines_added")
+    lines_removed = result.get("lines_removed")
+    bytes_after = result.get("bytes_after")
+    staged_files = result.get("staged_files")
+    file_count = len(staged_files) if isinstance(staged_files, list) else None
+    level = log.info if ok else log.warning
+    level(
+        "coding tool end tool=%s ok=%s staged=%s created=%s changed=%s action=%s "
+        "path=%s files=%s +%s/-%s bytes=%s duration_ms=%s plan=%s review=%s workspace=%s err=%s",
+        tool,
+        ok,
+        staged,
+        created,
+        changed,
+        action,
+        path,
+        file_count,
+        lines_added,
+        lines_removed,
+        bytes_after,
+        duration_ms,
+        plan_mode,
+        review_mode,
+        workspace,
+        (result.get("error") or "")[:200] if not ok else "",
+    )
+
+
 async def execute_coding_tool(
     name: str,
     arguments: Dict[str, Any],
     *,
     workspace: str,
     plan_mode: bool = False,
+    review_mode: bool = False,
+    overlay: Optional[FileOverlay] = None,
 ) -> Dict[str, Any]:
     tool = str(name or "").strip()
     if not is_tool_allowed(tool, plan_mode=plan_mode):
-        return _tool_err(plan_mode_block_message(tool))
+        blocked = _tool_err(plan_mode_block_message(tool))
+        log.info(
+            "coding tool blocked tool=%s plan_mode=%s workspace=%s",
+            tool,
+            plan_mode,
+            workspace,
+        )
+        return blocked
 
     args = arguments if isinstance(arguments, dict) else {}
+    started = time.perf_counter()
+    log.info(
+        "coding tool start tool=%s path=%s plan=%s review=%s workspace=%s arg_keys=%s",
+        tool,
+        _arg_path(args),
+        plan_mode,
+        review_mode,
+        workspace,
+        sorted(args.keys()),
+    )
     try:
         if tool == "get_workspace":
-            return _tool_ok(workspace)
-        if tool == "ls":
-            return await asyncio.to_thread(_do_ls, workspace, args)
-        if tool == "glob":
-            return await asyncio.to_thread(_do_glob, workspace, args)
-        if tool == "grep":
-            return await asyncio.to_thread(_do_grep, workspace, args)
-        if tool == "read_file":
-            return await asyncio.to_thread(_do_read_file, workspace, args)
-        if tool == "write_file":
-            return await asyncio.to_thread(_do_write_file, workspace, args)
-        if tool == "delete_file":
-            return await asyncio.to_thread(_do_delete_file, workspace, args)
-        if tool == "edit_file":
-            return await asyncio.to_thread(_do_edit_file, workspace, args)
-        if tool == "apply_patch":
-            return await asyncio.to_thread(_do_apply_patch, workspace, args)
-        if tool == "bash":
-            return await _do_bash(workspace, args)
-        if tool == "python":
-            return await _do_python(workspace, args)
-        if tool == "ask_user":
-            return _do_ask_user(args)
-        if tool == "update_plan":
-            return _do_update_plan(args)
-        if tool == "todowrite":
+            result = _tool_ok(workspace)
+        elif tool == "ls":
+            result = await asyncio.to_thread(_do_ls, workspace, args)
+        elif tool == "glob":
+            result = await asyncio.to_thread(_do_glob, workspace, args)
+        elif tool == "grep":
+            result = await asyncio.to_thread(_do_grep, workspace, args)
+        elif tool == "read_file":
+            result = await asyncio.to_thread(_do_read_file, workspace, args, overlay)
+        elif tool == "write_file":
+            result = await asyncio.to_thread(
+                _do_write_file, workspace, args, review_mode, overlay
+            )
+        elif tool == "delete_file":
+            result = await asyncio.to_thread(
+                _do_delete_file, workspace, args, review_mode, overlay
+            )
+        elif tool == "edit_file":
+            result = await asyncio.to_thread(
+                _do_edit_file, workspace, args, review_mode, overlay
+            )
+        elif tool == "apply_patch":
+            result = await asyncio.to_thread(
+                _do_apply_patch, workspace, args, review_mode, overlay
+            )
+        elif tool == "bash":
+            result = await _do_bash(workspace, args)
+        elif tool == "python":
+            result = await _do_python(workspace, args)
+        elif tool == "ask_user":
+            result = _do_ask_user(args)
+        elif tool == "update_plan":
+            result = _do_update_plan(args)
+        elif tool == "todowrite":
             todos = args.get("todos") or []
-            return _tool_ok(json.dumps(todos, ensure_ascii=False, indent=2), todos=todos)
-        return _tool_err(f"Unknown tool: {tool}")
+            result = _tool_ok(json.dumps(todos, ensure_ascii=False, indent=2), todos=todos)
+        else:
+            result = _tool_err(f"Unknown tool: {tool}")
     except Exception as exc:
         log.warning("coding tool %s failed: %s", tool, exc)
-        return _tool_err(str(exc))
+        result = _tool_err(str(exc))
+
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    if not isinstance(result, dict):
+        result = {"ok": False, "error": "bad result"}
+    _log_tool_outcome(
+        tool,
+        workspace=workspace,
+        plan_mode=plan_mode,
+        review_mode=review_mode,
+        args=args,
+        result=result,
+        duration_ms=duration_ms,
+    )
+    return result
 
 
 def _do_ls(workspace: str, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -485,14 +638,21 @@ def _do_grep(workspace: str, args: Dict[str, Any]) -> Dict[str, Any]:
     return _tool_ok(("\n".join(hits) if hits else "(no matches)") + suffix)
 
 
-def _do_read_file(workspace: str, args: Dict[str, Any]) -> Dict[str, Any]:
-    path = resolve_under_workspace(workspace, args.get("path"), must_exist=True)
-    if not path.is_file():
-        return _tool_err(f"Not a file: {path}")
+def _do_read_file(
+    workspace: str,
+    args: Dict[str, Any],
+    overlay: Optional[FileOverlay] = None,
+) -> Dict[str, Any]:
+    # must_exist=False so staged-only files (in overlay) can be read
+    path = resolve_under_workspace(workspace, args.get("path"), must_exist=False)
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text, rel = _read_text_resolved(workspace, path, overlay)
+    except FileNotFoundError as exc:
+        return _tool_err(str(exc))
     except OSError as exc:
         return _tool_err(str(exc))
+    if overlay is None and not path.is_file():
+        return _tool_err(f"Not a file: {path}")
     lines = text.splitlines()
     offset = int(args.get("offset") or 1)
     limit = args.get("limit")
@@ -505,34 +665,134 @@ def _do_read_file(workspace: str, args: Dict[str, Any]) -> Dict[str, Any]:
     body = numbered if numbered else "(empty)"
     if len(body) > MAX_READ_CHARS:
         body = body[:MAX_READ_CHARS] + f"\n… truncated at {MAX_READ_CHARS} chars"
-    rel = path.relative_to(Path(workspace).resolve()).as_posix()
     return _tool_ok(f"# {rel}\n{body}")
 
 
-def _do_write_file(workspace: str, args: Dict[str, Any]) -> Dict[str, Any]:
+def _do_write_file(
+    workspace: str,
+    args: Dict[str, Any],
+    review_mode: bool = False,
+    overlay: Optional[FileOverlay] = None,
+) -> Dict[str, Any]:
     path = resolve_under_workspace(workspace, args.get("path"))
     content = args.get("content")
     if content is None:
         return _tool_err("content required")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    old = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+    rel = _rel_of(workspace, path)
+    hit, ov = _overlay_get(overlay, rel)
+    existed = (hit and ov is not None) or path.exists()
+    if hit and ov is not None:
+        old = ov
+    elif path.exists():
+        old = path.read_text(encoding="utf-8", errors="replace")
+    else:
+        old = ""
     new = str(content)
+    stats = _diff_stats(old, new)
+    created = not existed
+    changed = old != new
+    diff = _unified_diff(old, new, rel)
+    meta = {
+        "path": rel,
+        "action": "write",
+        "created": created,
+        "changed": changed,
+        **stats,
+    }
+    log.info(
+        "coding write_file path=%s created=%s changed=%s +%s/-%s review=%s workspace=%s",
+        rel,
+        created,
+        changed,
+        stats["lines_added"],
+        stats["lines_removed"],
+        review_mode,
+        workspace,
+    )
+    if review_mode:
+        if overlay is not None:
+            overlay[rel] = new
+        return _tool_ok(
+            f"Staged write {rel} (pending user approval)\n{diff}",
+            staged=True,
+            content=new,
+            old_content=old,
+            diff=diff,
+            **meta,
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(new, encoding="utf-8")
-    rel = path.relative_to(Path(workspace).resolve()).as_posix()
-    return _tool_ok(f"Wrote {rel}\n{_unified_diff(old, new, rel)}")
+    # content — для live-preview в UI (file_change), даже при auto-apply на диск
+    return _tool_ok(
+        f"Wrote {rel}\n{diff}",
+        diff=diff,
+        content=new,
+        old_content=old,
+        **meta,
+    )
 
 
-def _do_delete_file(workspace: str, args: Dict[str, Any]) -> Dict[str, Any]:
-    path = resolve_under_workspace(workspace, args.get("path"), must_exist=True)
+def _do_delete_file(
+    workspace: str,
+    args: Dict[str, Any],
+    review_mode: bool = False,
+    overlay: Optional[FileOverlay] = None,
+) -> Dict[str, Any]:
+    path = resolve_under_workspace(workspace, args.get("path"), must_exist=False)
+    rel = _rel_of(workspace, path)
+    hit, ov = _overlay_get(overlay, rel)
+    exists = hit or path.exists()
+    if hit and ov is None:
+        return _tool_err(f"Already staged delete: {rel}")
+    if not exists:
+        return _tool_err(f"Не найдено: {rel}")
+    if path.exists() and path.is_dir() and not hit:
+        return _tool_err(f"Not a file: {path}")
+    old = ov if hit and ov is not None else (
+        path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    )
+    stats = _diff_stats(old, "")
+    diff = _unified_diff(old, "", rel)
+    meta = {
+        "path": rel,
+        "action": "delete",
+        "created": False,
+        "changed": True,
+        **stats,
+    }
+    log.info(
+        "coding delete_file path=%s review=%s workspace=%s bytes_before=%s",
+        rel,
+        review_mode,
+        workspace,
+        stats["bytes_before"],
+    )
+    if review_mode:
+        if overlay is not None:
+            overlay[rel] = None
+        return _tool_ok(
+            f"Staged delete {rel} (pending user approval)",
+            staged=True,
+            content=None,
+            old_content=old,
+            diff=diff,
+            **meta,
+        )
+    if not path.exists():
+        return _tool_err(f"Не найдено: {rel}")
     if path.is_dir():
         return _tool_err(f"Not a file: {path}")
-    rel = path.relative_to(Path(workspace).resolve()).as_posix()
     path.unlink()
-    return _tool_ok(f"Deleted {rel}")
+    return _tool_ok(f"Deleted {rel}", diff=diff, **meta)
 
 
-def _do_edit_file(workspace: str, args: Dict[str, Any]) -> Dict[str, Any]:
-    path = resolve_under_workspace(workspace, args.get("path"), must_exist=True)
+def _do_edit_file(
+    workspace: str,
+    args: Dict[str, Any],
+    review_mode: bool = False,
+    overlay: Optional[FileOverlay] = None,
+) -> Dict[str, Any]:
+    path = resolve_under_workspace(workspace, args.get("path"), must_exist=False)
     old_s = args.get("old_string", "")
     new_s = args.get("new_string", "")
     replace_all = bool(args.get("replace_all", False))
@@ -540,16 +800,59 @@ def _do_edit_file(workspace: str, args: Dict[str, Any]) -> Dict[str, Any]:
         return _tool_err("old_string required (use write_file to create)")
     if old_s == new_s:
         return _tool_err("old_string and new_string are identical")
-    original = path.read_text(encoding="utf-8", errors="replace")
+    try:
+        original, rel = _read_text_resolved(workspace, path, overlay)
+    except FileNotFoundError as exc:
+        return _tool_err(str(exc))
+    except OSError as exc:
+        return _tool_err(str(exc))
     count = original.count(old_s)
     if count == 0:
         return _tool_err("old_string not found in file")
     if count > 1 and not replace_all:
         return _tool_err(f"old_string found {count} times; set replace_all=true or make it unique")
     updated = original.replace(old_s, str(new_s)) if replace_all else original.replace(old_s, str(new_s), 1)
+    stats = _diff_stats(original, updated)
+    diff = _unified_diff(original, updated, rel)
+    meta = {
+        "path": rel,
+        "action": "edit",
+        "created": False,
+        "changed": original != updated,
+        "replacements": count if replace_all else 1,
+        **stats,
+    }
+    log.info(
+        "coding edit_file path=%s changed=%s +%s/-%s replacements=%s review=%s workspace=%s",
+        rel,
+        meta["changed"],
+        stats["lines_added"],
+        stats["lines_removed"],
+        meta["replacements"],
+        review_mode,
+        workspace,
+    )
+    if review_mode:
+        if overlay is not None:
+            overlay[rel] = updated
+        return _tool_ok(
+            f"Staged edit {rel} (pending user approval)\n{diff}",
+            staged=True,
+            content=updated,
+            old_content=original,
+            diff=diff,
+            **meta,
+        )
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(updated, encoding="utf-8")
-    rel = path.relative_to(Path(workspace).resolve()).as_posix()
-    return _tool_ok(f"Edited {rel}\n{_unified_diff(original, updated, rel)}")
+    return _tool_ok(
+        f"Edited {rel}\n{diff}",
+        diff=diff,
+        content=updated,
+        old_content=original,
+        **meta,
+    )
 
 
 _SEARCH_RE = re.compile(
@@ -558,13 +861,19 @@ _SEARCH_RE = re.compile(
 )
 
 
-def _do_apply_patch(workspace: str, args: Dict[str, Any]) -> Dict[str, Any]:
+def _do_apply_patch(
+    workspace: str,
+    args: Dict[str, Any],
+    review_mode: bool = False,
+    overlay: Optional[FileOverlay] = None,
+) -> Dict[str, Any]:
     patch = str(args.get("patch") or "")
     if not patch.strip():
         return _tool_err("patch required")
 
     lines = patch.replace("\r\n", "\n").split("\n")
     results: List[str] = []
+    staged_files: List[Dict[str, Any]] = []
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -575,19 +884,53 @@ def _do_apply_patch(workspace: str, args: Dict[str, Any]) -> Dict[str, Any]:
             while i < len(lines) and not lines[i].startswith("*** "):
                 content_lines.append(lines[i])
                 i += 1
+            new = "\n".join(content_lines) + ("\n" if content_lines else "")
             path = resolve_under_workspace(workspace, rel)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            text = "\n".join(content_lines)
-            if content_lines:
-                text += "\n" if patch.endswith("\n") or True else ""
-            path.write_text("\n".join(content_lines) + ("\n" if content_lines else ""), encoding="utf-8")
-            results.append(f"Added {rel}")
+            if review_mode:
+                if overlay is not None:
+                    overlay[rel] = new
+                diff = _unified_diff("", new, rel)
+                staged_files.append(
+                    {
+                        "path": rel,
+                        "action": "write",
+                        "content": new,
+                        "old_content": "",
+                        "diff": diff,
+                    }
+                )
+                results.append(f"Staged add {rel} (pending user approval)\n{diff}")
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(new, encoding="utf-8")
+                results.append(f"Added {rel}")
             continue
         if line.startswith("*** Delete File:"):
             rel = line[len("*** Delete File:") :].strip()
-            path = resolve_under_workspace(workspace, rel, must_exist=True)
-            path.unlink()
-            results.append(f"Deleted {rel}")
+            path = resolve_under_workspace(workspace, rel, must_exist=False)
+            try:
+                old, _ = _read_text_resolved(workspace, path, overlay)
+            except FileNotFoundError as exc:
+                return _tool_err(str(exc))
+            if review_mode:
+                if overlay is not None:
+                    overlay[rel] = None
+                diff = _unified_diff(old, "", rel)
+                staged_files.append(
+                    {
+                        "path": rel,
+                        "action": "delete",
+                        "content": None,
+                        "old_content": old,
+                        "diff": diff,
+                    }
+                )
+                results.append(f"Staged delete {rel} (pending user approval)")
+            else:
+                if not path.exists() or path.is_dir():
+                    return _tool_err(f"Cannot delete: {rel}")
+                path.unlink()
+                results.append(f"Deleted {rel}")
             i += 1
             continue
         if line.startswith("*** Update File:"):
@@ -598,8 +941,11 @@ def _do_apply_patch(workspace: str, args: Dict[str, Any]) -> Dict[str, Any]:
                 block_lines.append(lines[i])
                 i += 1
             block = "\n".join(block_lines)
-            path = resolve_under_workspace(workspace, rel, must_exist=True)
-            original = path.read_text(encoding="utf-8", errors="replace")
+            path = resolve_under_workspace(workspace, rel, must_exist=False)
+            try:
+                original, _ = _read_text_resolved(workspace, path, overlay)
+            except FileNotFoundError as exc:
+                return _tool_err(str(exc))
             updated = original
             matches = list(_SEARCH_RE.finditer(block))
             if not matches:
@@ -609,14 +955,54 @@ def _do_apply_patch(workspace: str, args: Dict[str, Any]) -> Dict[str, Any]:
                 if old_s not in updated:
                     return _tool_err(f"Update {rel}: SEARCH block not found")
                 updated = updated.replace(old_s, new_s, 1)
-            path.write_text(updated, encoding="utf-8")
-            results.append(f"Updated {rel}\n{_unified_diff(original, updated, rel)}")
+            diff = _unified_diff(original, updated, rel)
+            if review_mode:
+                if overlay is not None:
+                    overlay[rel] = updated
+                staged_files.append(
+                    {
+                        "path": rel,
+                        "action": "edit",
+                        "content": updated,
+                        "old_content": original,
+                        "diff": diff,
+                    }
+                )
+                results.append(f"Staged update {rel} (pending user approval)\n{diff}")
+            else:
+                path.write_text(updated, encoding="utf-8")
+                results.append(f"Updated {rel}\n{diff}")
             continue
         i += 1
 
     if not results:
         return _tool_err("No patch sections found (*** Add/Update/Delete File:)")
-    return _tool_ok("\n\n".join(results))
+    touched = []
+    for item in staged_files:
+        if isinstance(item, dict) and item.get("path"):
+            touched.append(str(item["path"]))
+    if not touched:
+        for line in results:
+            # "Added path", "Updated path", "Deleted path", "Staged ..."
+            m = re.match(r"^(?:Staged\s+)?(?:add|Added|Updated|Deleted|delete)\s+(\S+)", line)
+            if m:
+                touched.append(m.group(1))
+    log.info(
+        "coding apply_patch ok files=%s count=%s review=%s workspace=%s",
+        touched,
+        len(touched),
+        review_mode,
+        workspace,
+    )
+    extra: Dict[str, Any] = {
+        "action": "patch",
+        "changed": True,
+        "paths": touched,
+        "path": touched[0] if len(touched) == 1 else None,
+    }
+    if review_mode and staged_files:
+        extra.update({"staged": True, "staged_files": staged_files})
+    return _tool_ok("\n\n".join(results), **extra)
 
 
 async def _do_python(workspace: str, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -768,5 +1154,9 @@ async def _do_bash(workspace: str, args: Dict[str, Any]) -> Dict[str, Any]:
 def format_tool_result_for_llm(result: Dict[str, Any]) -> str:
     if result.get("ok"):
         return str(result.get("output") or "")
-    err = result.get("error") or result.get("output") or "tool failed"
+    err = result.get("error") or "tool failed"
+    out = result.get("output")
+    out_s = str(out).strip() if out is not None else ""
+    if out_s and out_s != "(no output)":
+        return f"ERROR: {err}\n{out_s}"
     return f"ERROR: {err}"

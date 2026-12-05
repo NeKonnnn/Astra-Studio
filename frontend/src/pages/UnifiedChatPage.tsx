@@ -65,7 +65,23 @@ import {
   ChatWorkspaceViewerProvider,
   useChatWorkspaceViewer,
 } from '../contexts/ChatWorkspaceViewerContext';
+import { CodingWorkspaceBrowserProvider } from '../contexts/CodingWorkspaceBrowserContext';
 import ChatWorkspaceViewerOverlay from '../components/chat/ChatWorkspaceViewerOverlay';
+import { CodingWorkbenchSplit } from '../components/coding/CodingWorkspaceBrowser';
+import CodingSlashMenu from '../components/coding/CodingSlashMenu';
+import {
+  enableCodingFromGearPanel,
+  isCodingModeEnabled,
+  isCodingBashApprovalEnabled,
+  isCodingPlanModeEnabled,
+  isCodingReviewModeEnabled,
+  setCodingBashApprovalEnabled,
+  setCodingModeEnabled,
+  setCodingPlanModeEnabled,
+  setCodingReviewModeEnabled,
+} from '../coding/selectionStorage';
+import { resolveWorkspaceForChat, resolveWorkspaceForOpen } from '../coding/workspaceStorage';
+import type { SlashCommand } from '../coding/slashCommands';
 
 /** Селектор модели (z-index 1200) не должен перекрывать expand-оверлей. */
 function HideWhenWorkspaceViewerExpanded({ children }: { children: React.ReactNode }) {
@@ -2142,6 +2158,7 @@ export default function UnifiedChatPage({
     setCurrentChat,
     updateChatTitle,
     getProjectById,
+    getChatById,
     setLoading,
     branchChatAtMessage,
   } = useAppActions();
@@ -2649,10 +2666,12 @@ export default function UnifiedChatPage({
   const [imageGenModeOn, setImageGenModeOn] = useState(() => isImageGenerationModeEnabled(currentChat?.id));
   const [videoGenModeOn, setVideoGenModeOn] = useState(() => isVideoGenerationModeEnabled(currentChat?.id));
   const generationModeOn = imageGenModeOn || videoGenModeOn;
+  const [codingModeOn, setCodingModeOn] = useState(() => isCodingModeEnabled(currentChat?.id));
 
   useEffect(() => {
     setImageGenModeOn(isImageGenerationModeEnabled(currentChat?.id));
     setVideoGenModeOn(isVideoGenerationModeEnabled(currentChat?.id));
+    setCodingModeOn(isCodingModeEnabled(currentChat?.id));
   }, [currentChat?.id]);
 
   useEffect(() => {
@@ -2669,6 +2688,32 @@ export default function UnifiedChatPage({
       window.removeEventListener('astrachatVideoGenModeChanged', sync);
     };
   }, [currentChat?.id]);
+
+  useEffect(() => {
+    const sync = () => setCodingModeOn(isCodingModeEnabled(currentChat?.id));
+    window.addEventListener('astrachatCodingSelectionChanged', sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener('astrachatCodingSelectionChanged', sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, [currentChat?.id]);
+
+  // Coding mode → сразу показать дерево workspace (как sidebar в Cursor).
+  useEffect(() => {
+    if (!codingModeOn) return;
+    let cancelled = false;
+    void (async () => {
+      const ws = await resolveWorkspaceForOpen(project?.workspacePath);
+      if (cancelled || !ws) return;
+      window.dispatchEvent(
+        new CustomEvent('astrachatCodingOpenBrowser', { detail: { workspace: ws } }),
+      );
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [codingModeOn, currentChat?.id, project?.workspacePath]);
 
   const ensureModelSelectedForSend = useCallback((message?: string): boolean => {
     if (isAnyGenerationModeEnabled(currentChat?.id)) {
@@ -2810,11 +2855,62 @@ export default function UnifiedChatPage({
   const activeKnowledgeBases = useActiveKnowledgeBaseIndicators(currentChat?.id);
   const { activeMcpTools } = useMcpStreamingTools(currentChat?.id);
 
+  const handleCodingSlashPick = useCallback(
+    (cmd: SlashCommand) => {
+      const chatId = state.currentChatId;
+      if (cmd.run === 'open-files') {
+        const chat = chatId ? getChatById(chatId) : null;
+        const project = chat?.projectId ? getProjectById(chat.projectId) : null;
+        const ws = resolveWorkspaceForChat(project?.workspacePath);
+        if (ws) {
+          window.dispatchEvent(
+            new CustomEvent('astrachatCodingOpenBrowser', { detail: { workspace: ws } }),
+          );
+        }
+        setInputMessage('');
+        return;
+      }
+      if (cmd.run === 'toggle-review') {
+        setCodingReviewModeEnabled(chatId, !isCodingReviewModeEnabled(chatId));
+        window.dispatchEvent(new CustomEvent('astrachatCodingSelectionChanged'));
+        setInputMessage('');
+        return;
+      }
+      if (cmd.run === 'toggle-plan') {
+        setCodingPlanModeEnabled(chatId, !isCodingPlanModeEnabled(chatId));
+        window.dispatchEvent(new CustomEvent('astrachatCodingSelectionChanged'));
+        setInputMessage('');
+        return;
+      }
+      if (cmd.run === 'toggle-bash') {
+        setCodingBashApprovalEnabled(chatId, !isCodingBashApprovalEnabled(chatId));
+        window.dispatchEvent(new CustomEvent('astrachatCodingSelectionChanged'));
+        setInputMessage('');
+        return;
+      }
+      if (cmd.insert) setInputMessage(cmd.insert);
+    },
+    [state.currentChatId, getChatById, getProjectById],
+  );
+
   // Чипы у инпута только как fallback, пока пузырь ещё не получил running-карточки.
   const mcpInputSuggestions = useMemo(() => {
-    if (!activeMcpTools.length || hasRunningMcpTools) return null;
-    return <McpLiveToolsIndicator tools={activeMcpTools} />;
-  }, [activeMcpTools, hasRunningMcpTools]);
+    const slash =
+      isCodingModeEnabled(state.currentChatId) && inputMessage.trimStart().startsWith('/') ? (
+        <CodingSlashMenu value={inputMessage} onPick={handleCodingSlashPick} />
+      ) : null;
+    const mcp =
+      !activeMcpTools.length || hasRunningMcpTools ? null : (
+        <McpLiveToolsIndicator tools={activeMcpTools} />
+      );
+    if (!slash && !mcp) return null;
+    return (
+      <>
+        {slash}
+        {mcp}
+      </>
+    );
+  }, [activeMcpTools, hasRunningMcpTools, inputMessage, state.currentChatId, handleCodingSlashPick]);
 
   const enabledMcpServerIds = useMemo(
     () => activeMcpServers.map((s) => s.id),
@@ -3048,6 +3144,13 @@ export default function UnifiedChatPage({
     showNotification('info', 'Режим артефактов отключён');
   }, [currentChat?.id, showNotification]);
 
+  const handleClearCoding = useCallback(() => {
+    setCodingModeEnabled(currentChat?.id, false);
+    setCodingModeOn(false);
+    window.dispatchEvent(new CustomEvent('astrachatCodingSelectionChanged'));
+    showNotification('info', 'Coding отключён');
+  }, [currentChat?.id, showNotification]);
+
   const libraryInputBadge = useMemo(
     () => (
       <ChatInputStatusCluster
@@ -3070,6 +3173,8 @@ export default function UnifiedChatPage({
         artifactsActive={artifactsIndicator.active}
         artifactsTooltip={artifactsIndicator.tooltip}
         onArtifactsToggle={artifactsIndicator.active ? handleClearArtifactsTools : undefined}
+        codingActive={codingModeOn}
+        onCodingToggle={codingModeOn ? handleClearCoding : undefined}
       />
     ),
     [
@@ -3090,6 +3195,8 @@ export default function UnifiedChatPage({
       artifactsIndicator.active,
       artifactsIndicator.tooltip,
       handleClearArtifactsTools,
+      codingModeOn,
+      handleClearCoding,
     ],
   );
 
@@ -3230,6 +3337,7 @@ export default function UnifiedChatPage({
       activeSkills.length > 0,
       skillsLabel,
       artifactsIndicator.active,
+      codingModeOn,
     );
     return getToolsButtonInsetSp(interfaceSettings.chatInputStyle, clusterWidth);
   }, [
@@ -3238,6 +3346,7 @@ export default function UnifiedChatPage({
     activeMcpServers,
     activeSkills,
     artifactsIndicator.active,
+    codingModeOn,
     interfaceSettings.chatInputStyle,
   ]);
 
@@ -4951,8 +5060,6 @@ export default function UnifiedChatPage({
       onClose={() => setShowDocumentDialog(false)}
       maxWidth="md"
       fullWidth
-      TransitionComponent={undefined}
-      transitionDuration={0}
     >
       <DialogTitle>Загрузка документов</DialogTitle>
       <DialogContent>
@@ -5433,6 +5540,7 @@ export default function UnifiedChatPage({
       ) : null}
       {/* Основной контент */}
       <ChatWorkspaceViewerProvider>
+      <CodingWorkspaceBrowserProvider>
       <Box 
         className="fullscreen-chat" 
         sx={{ 
@@ -5444,6 +5552,8 @@ export default function UnifiedChatPage({
           flexDirection: 'column',
           overflow: 'hidden',
           pt: 8,
+          // Свёрнутый left rail (main margin-left:-64) — не заезжаем под иконки.
+          pl: 'var(--left-sidebar-rail-overlap, 0px)',
           backgroundColor: workZoneBgColor,
           ...(workZoneMode === 'custom' && workZoneCustomImage
             ? {
@@ -5583,7 +5693,8 @@ export default function UnifiedChatPage({
       )}
       </HideWhenWorkspaceViewerExpanded>
 
-
+      <CodingWorkbenchSplit>
+      <>
       {/* Область сообщений */}
       <Box
         className="chat-messages-area"
@@ -6356,7 +6467,14 @@ export default function UnifiedChatPage({
             </Box>
             <Box
               onClick={() => {
-                setGearToolsPanel((p) => (p === 'coding' ? 'main' : 'coding'));
+                setGearToolsPanel((p) => {
+                  const next = p === 'coding' ? 'main' : 'coding';
+                  if (next === 'coding') {
+                    // Открытие панели Coding сразу включает режим (тумблер остаётся рабочим).
+                    enableCodingFromGearPanel(currentChat?.id);
+                  }
+                  return next;
+                });
               }}
               sx={{
                 ...dropdownItemSx,
@@ -6584,6 +6702,8 @@ export default function UnifiedChatPage({
        </Dialog>
 
       </Box>
+      </>
+      </CodingWorkbenchSplit>
 
       <ChatWorkspaceViewerOverlay />
 
@@ -6624,6 +6744,7 @@ export default function UnifiedChatPage({
         }}
       />
       </Box>
+      </CodingWorkspaceBrowserProvider>
       </ChatWorkspaceViewerProvider>
     </Box>
   );

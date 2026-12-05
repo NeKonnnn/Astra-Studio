@@ -24,7 +24,13 @@ import { getMcpToolIdsForChat } from '../mcp/selectionStorage';
 import { normalizeMcpToolCallList, normalizeMcpToolCallRecord } from '../mcp/utils/normalizeToolCall';
 import { getArtifactsSettingsForChat } from '../utils/artifactsSelectionStorage';
 import type { McpToolCallRecord } from '../mcp/types';
-import { isCodingModeEnabled, isCodingPlanModeEnabled } from '../coding/selectionStorage';
+import {
+  isCodingAllowMcpEnabled,
+  isCodingBashApprovalEnabled,
+  isCodingModeEnabled,
+  isCodingPlanModeEnabled,
+  isCodingReviewModeEnabled,
+} from '../coding/selectionStorage';
 import { resolveWorkspaceForChat } from '../coding/workspaceStorage';
 import { getApprovedPlan, setApprovedPlan, setDraftPlan } from '../coding/planStorage';
 import { extractSkillIds } from '../utils/skillMentions';
@@ -825,12 +831,113 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     });
 
     newSocket.on('chat_mcp_event', (data) => {
+      const et = data?.type;
+      // Игнорируем служебные coding-события (agent_step/content_delta и т.п.) —
+      // иначе UI рисует «Выполняется tool…» с пустым Input {}.
+      if (et && et !== 'mcp_tool_start' && et !== 'mcp_tool_end' && et !== 'mcp_tool_plan') {
+        return;
+      }
       handleServerMessage({ ...data, type: 'mcp_event', mcp_event_type: data.type });
     });
 
     newSocket.on('chat_coding_event', (data) => {
+      // mcp_tool_start/end уже уходят в UI через chat_mcp_event (handlers дублируют канал).
+      // Повторный handleServerMessage давал «2× ls» без call_id. Здесь только coding UX.
       if (data?.type === 'mcp_tool_start' || data?.type === 'mcp_tool_end') {
-        handleServerMessage({ ...data, type: 'mcp_event', mcp_event_type: data.type });
+        if (data?.type === 'mcp_tool_end' && data?.server_id === 'coding' && data?.success !== false) {
+          const tool = String(data.tool || '');
+          const mutating = tool === 'write_file' || tool === 'edit_file' || tool === 'apply_patch' || tool === 'delete_file';
+          if (mutating) {
+            const mutationPaths = Array.isArray(data?.mutation?.paths)
+              ? data.mutation.paths.map((p: unknown) => String(p || '').trim()).filter(Boolean)
+              : [];
+            const argPath =
+              data?.arguments && typeof data.arguments.path === 'string'
+                ? String(data.arguments.path).trim()
+                : '';
+            const path = mutationPaths[0] || argPath;
+            const ws = data?.workspace ? String(data.workspace).trim() : '';
+            if (ws || path) {
+              window.dispatchEvent(
+                new CustomEvent('astrachatCodingFsChanged', {
+                  detail: {
+                    workspace: ws || undefined,
+                    path: path || undefined,
+                    paths: mutationPaths.length ? mutationPaths : path ? [path] : [],
+                    created: Boolean(data?.mutation?.created),
+                    staged: Boolean(data?.mutation?.staged),
+                  },
+                }),
+              );
+              if (ws) {
+                window.dispatchEvent(
+                  new CustomEvent('astrachatCodingOpenBrowser', {
+                    detail: { workspace: ws, path: path || undefined, filePath: path || undefined },
+                  }),
+                );
+              }
+            }
+          }
+        }
+        return;
+      }
+      if (data?.type === 'file_change' && data?.path) {
+        window.dispatchEvent(
+          new CustomEvent('astrachatCodingFileChange', {
+            detail: {
+              workspace: String(data.workspace || ''),
+              path: String(data.path),
+              action: String(data.action || data.tool || 'write'),
+              created: Boolean(data.created),
+              changed: data.changed !== false,
+              staged: Boolean(data.staged),
+              content: data.content == null ? null : String(data.content),
+              oldContent: data.old_content == null ? null : String(data.old_content),
+              diff: data.diff == null ? null : String(data.diff),
+              timestamp: typeof data.timestamp === 'number' ? data.timestamp * 1000 : Date.now(),
+            },
+          }),
+        );
+        return;
+      }
+      if (data?.type === 'pending_change' && data?.path) {
+        window.dispatchEvent(
+          new CustomEvent('astrachatCodingPendingChange', {
+            detail: {
+              workspace: String(data.workspace || ''),
+              path: String(data.path),
+              action: String(data.action || 'write'),
+              content: data.content == null ? null : String(data.content),
+              oldContent: data.old_content == null ? null : String(data.old_content),
+              diff: data.diff == null ? null : String(data.diff),
+              timestamp: typeof data.timestamp === 'number' ? data.timestamp * 1000 : Date.now(),
+            },
+          }),
+        );
+        return;
+      }
+      if (data?.type === 'bash_approval' && data?.approval_id && data?.command) {
+        window.dispatchEvent(
+          new CustomEvent('astrachatCodingBashApproval', {
+            detail: {
+              approvalId: String(data.approval_id),
+              command: String(data.command),
+              workspace: data.workspace ? String(data.workspace) : undefined,
+              chatId: data.chat_id || data.conversation_id || currentChatIdRef.current,
+            },
+          }),
+        );
+        return;
+      }
+      if (data?.type === 'bash_approval_ack' || data?.type === 'bash_approval_timeout') {
+        window.dispatchEvent(
+          new CustomEvent('astrachatCodingBashApprovalDone', {
+            detail: { approvalId: String(data.approval_id || '') },
+          }),
+        );
+        if (data?.type === 'bash_approval_timeout') {
+          showNotification('warning', 'Coding: timeout ожидания approve для bash');
+        }
         return;
       }
       if (data?.type === 'plan_update' && data.plan) {
@@ -857,6 +964,25 @@ export function SocketProvider({ children }: { children: ReactNode }) {
 
     newSocket.on('generation_resume', (data) => {
       handleGenerationResume(data);
+    });
+
+    const onBashApprovalRespond = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail || {};
+      const approvalId = String(detail.approval_id || detail.approvalId || '').trim();
+      const decision = String(detail.decision || '').trim();
+      if (!approvalId || !decision) return;
+      newSocket.emit('coding_bash_approval', {
+        approval_id: approvalId,
+        decision,
+        conversation_id: currentChatIdRef.current || undefined,
+      });
+    };
+    window.addEventListener('astrachatCodingBashApprovalRespond', onBashApprovalRespond as EventListener);
+    newSocket.on('disconnect', () => {
+      window.removeEventListener(
+        'astrachatCodingBashApprovalRespond',
+        onBashApprovalRespond as EventListener,
+      );
     });
 
     socketRef.current = newSocket;
@@ -1008,6 +1134,13 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       case 'mcp_event': {
         // Превью-план (mcp_tool_plan) не сохраняем — в UI только реальные start/end.
         if (data.mcp_event_type === 'mcp_tool_plan') break;
+        if (
+          data.mcp_event_type &&
+          data.mcp_event_type !== 'mcp_tool_start' &&
+          data.mcp_event_type !== 'mcp_tool_end'
+        ) {
+          break;
+        }
         const rec = mcpRecordFromEvent(
           data,
           data.mcp_event_type === 'mcp_tool_end' ? 'mcp_tool_end' : 'mcp_tool_start',
@@ -2118,6 +2251,13 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         touchStreamActivity(routedSession?.requestId || activeRequestIdRef.current);
         // Превью-план не рисуем — только фактические start/end.
         if (data.mcp_event_type === 'mcp_tool_plan') break;
+        if (
+          data.mcp_event_type &&
+          data.mcp_event_type !== 'mcp_tool_start' &&
+          data.mcp_event_type !== 'mcp_tool_end'
+        ) {
+          break;
+        }
         const eventType = data.mcp_event_type === 'mcp_tool_end' ? 'mcp_tool_end' : 'mcp_tool_start';
         const record = mcpRecordFromEvent(data, eventType);
         // Дубли (повторная доставка / уже в снимке resume) по call_id+type игнорируем.
@@ -2379,13 +2519,16 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         : undefined,
       request_id: requestId,
       tool_ids: (() => {
-        if (isCodingModeEnabled(chatId)) return [];
+        if (isCodingModeEnabled(chatId) && !isCodingAllowMcpEnabled(chatId)) return [];
         const ids = resolveMcpToolIds(chatId);
         return ids.length ? ids : undefined;
       })(),
       artifacts_settings: resolveArtifactsSettings(chatId),
       coding_mode: isCodingModeEnabled(chatId),
       plan_mode: isCodingPlanModeEnabled(chatId),
+      review_mode: isCodingReviewModeEnabled(chatId),
+      bash_approval: isCodingBashApprovalEnabled(chatId),
+      allow_mcp_with_coding: isCodingAllowMcpEnabled(chatId),
       workspace_path: resolveWorkspaceForChat(project?.workspacePath),
       approved_plan: getApprovedPlan(chatId) || undefined,
       image_generation_mode: isImageGenerationModeEnabled(chatId),
@@ -2524,13 +2667,16 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       })(),
       request_id: requestId,
       tool_ids: (() => {
-        if (isCodingModeEnabled(chatId)) return [];
+        if (isCodingModeEnabled(chatId) && !isCodingAllowMcpEnabled(chatId)) return [];
         const ids = resolveMcpToolIds(chatId);
         return ids.length ? ids : undefined;
       })(),
       artifacts_settings: resolveArtifactsSettings(chatId),
       coding_mode: isCodingModeEnabled(chatId),
       plan_mode: isCodingPlanModeEnabled(chatId),
+      review_mode: isCodingReviewModeEnabled(chatId),
+      bash_approval: isCodingBashApprovalEnabled(chatId),
+      allow_mcp_with_coding: isCodingAllowMcpEnabled(chatId),
       workspace_path: resolveWorkspaceForChat(project?.workspacePath),
       approved_plan: getApprovedPlan(chatId) || undefined,
     });
@@ -2652,13 +2798,16 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       })(),
       request_id: requestId,
       tool_ids: (() => {
-        if (isCodingModeEnabled(chatId)) return [];
+        if (isCodingModeEnabled(chatId) && !isCodingAllowMcpEnabled(chatId)) return [];
         const ids = resolveMcpToolIds(chatId);
         return ids.length ? ids : undefined;
       })(),
       artifacts_settings: resolveArtifactsSettings(chatId),
       coding_mode: isCodingModeEnabled(chatId),
       plan_mode: isCodingPlanModeEnabled(chatId),
+      review_mode: isCodingReviewModeEnabled(chatId),
+      bash_approval: isCodingBashApprovalEnabled(chatId),
+      allow_mcp_with_coding: isCodingAllowMcpEnabled(chatId),
       workspace_path: (() => {
         const chat = getChatById(chatId);
         const pid = chat?.projectId;

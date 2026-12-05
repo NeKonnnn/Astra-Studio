@@ -6,8 +6,12 @@ import { useAppActions } from '../contexts/AppContext';
 import { fetchCodingAgentStatus } from '../coding/api';
 import WorkspacePicker from './WorkspacePicker';
 import {
+  isCodingAllowMcpEnabled,
+  isCodingBashApprovalEnabled,
   isCodingModeEnabled,
   isCodingPlanModeEnabled,
+  setCodingAllowMcpEnabled,
+  setCodingBashApprovalEnabled,
   setCodingModeEnabled,
   setCodingPlanModeEnabled,
 } from '../coding/selectionStorage';
@@ -19,6 +23,8 @@ import {
   setApprovedPlan,
   setDraftPlan,
 } from '../coding/planStorage';
+import { resolveWorkspaceForOpen } from '../coding/workspaceStorage';
+import { useCodingWorkspaceBrowser } from '../contexts/CodingWorkspaceBrowserContext';
 
 interface ChatGearCodingPanelProps {
   isDarkMode: boolean;
@@ -28,6 +34,7 @@ interface ChatGearCodingPanelProps {
 
 export default function ChatGearCodingPanel({ isDarkMode, chatId, projectId }: ChatGearCodingPanelProps) {
   const { getProjectById, updateProject, getChatById } = useAppActions();
+  const { openBrowser, open: browserOpen } = useCodingWorkspaceBrowser();
   const muted = isDarkMode ? 'rgba(255,255,255,0.65)' : 'rgba(0,0,0,0.6)';
   const text = isDarkMode ? 'rgba(255,255,255,0.95)' : 'rgba(0,0,0,0.9)';
 
@@ -41,20 +48,28 @@ export default function ChatGearCodingPanel({ isDarkMode, chatId, projectId }: C
 
   const [codingOn, setCodingOn] = useState(() => isCodingModeEnabled(chatId));
   const [planOn, setPlanOn] = useState(() => isCodingPlanModeEnabled(chatId));
+  const [bashApprovalOn, setBashApprovalOn] = useState(() => isCodingBashApprovalEnabled(chatId));
+  const [allowMcpOn, setAllowMcpOn] = useState(() => isCodingAllowMcpEnabled(chatId));
   const [workspaceDraft, setWorkspaceDraft] = useState(project?.workspacePath || '');
-  const [statusEnabled, setStatusEnabled] = useState(true);
+  /** true только если сервер ЯВНО вернул enabled=false. Ошибка запроса не блокирует тумблер. */
+  const [serverDisabled, setServerDisabled] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [draftPlan, setDraftPlanState] = useState(() => getDraftPlan(chatId));
   const [approvedPlan, setApprovedPlanState] = useState(() => getApprovedPlan(chatId));
 
   useEffect(() => {
     setCodingOn(isCodingModeEnabled(chatId));
     setPlanOn(isCodingPlanModeEnabled(chatId));
+    setBashApprovalOn(isCodingBashApprovalEnabled(chatId));
+    setAllowMcpOn(isCodingAllowMcpEnabled(chatId));
   }, [chatId]);
 
   useEffect(() => {
     const sync = () => {
       setCodingOn(isCodingModeEnabled(chatId));
       setPlanOn(isCodingPlanModeEnabled(chatId));
+      setBashApprovalOn(isCodingBashApprovalEnabled(chatId));
+      setAllowMcpOn(isCodingAllowMcpEnabled(chatId));
     };
     window.addEventListener('astrachatCodingSelectionChanged', sync);
     return () => window.removeEventListener('astrachatCodingSelectionChanged', sync);
@@ -79,13 +94,26 @@ export default function ChatGearCodingPanel({ isDarkMode, chatId, projectId }: C
   }, [chatId]);
 
   useEffect(() => {
+    let cancelled = false;
     void fetchCodingAgentStatus()
-      .then((s) => setStatusEnabled(Boolean(s.enabled)))
-      .catch(() => setStatusEnabled(false));
+      .then((s) => {
+        if (cancelled) return;
+        setServerDisabled(s.enabled === false);
+        setStatusError(null);
+      })
+      .catch((e: any) => {
+        if (cancelled) return;
+        setServerDisabled(false);
+        setStatusError(e?.message || 'Не удалось проверить статус coding agent');
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const toggleCoding = useCallback(
     (_: React.ChangeEvent<HTMLInputElement>, checked: boolean) => {
+      if (serverDisabled) return;
       setCodingOn(checked);
       setCodingModeEnabled(chatId, checked);
       if (checked) {
@@ -93,7 +121,7 @@ export default function ChatGearCodingPanel({ isDarkMode, chatId, projectId }: C
       }
       window.dispatchEvent(new CustomEvent('astrachatCodingSelectionChanged'));
     },
-    [chatId],
+    [chatId, serverDisabled],
   );
 
   const togglePlan = useCallback(
@@ -105,6 +133,26 @@ export default function ChatGearCodingPanel({ isDarkMode, chatId, projectId }: C
     [chatId],
   );
 
+  const toggleBashApproval = useCallback(
+    (_: React.ChangeEvent<HTMLInputElement>, checked: boolean) => {
+      setBashApprovalOn(checked);
+      setCodingBashApprovalEnabled(chatId, checked);
+      window.dispatchEvent(new CustomEvent('astrachatCodingSelectionChanged'));
+    },
+    [chatId],
+  );
+
+  const toggleAllowMcp = useCallback(
+    (_: React.ChangeEvent<HTMLInputElement>, checked: boolean) => {
+      setAllowMcpOn(checked);
+      setCodingAllowMcpEnabled(chatId, checked);
+      window.dispatchEvent(new CustomEvent('astrachatCodingSelectionChanged'));
+    },
+    [chatId],
+  );
+
+  const codingSwitchDisabled = serverDisabled;
+
   const handleWorkspaceChange = useCallback(
     (path: string) => {
       setWorkspaceDraft(path);
@@ -114,6 +162,13 @@ export default function ChatGearCodingPanel({ isDarkMode, chatId, projectId }: C
     },
     [project, updateProject],
   );
+
+  const handleOpenBrowser = useCallback(() => {
+    void (async () => {
+      const ws = await resolveWorkspaceForOpen(project?.workspacePath || workspaceDraft);
+      if (ws) openBrowser(ws);
+    })();
+  }, [openBrowser, project?.workspacePath, workspaceDraft]);
 
   if (!chatId) {
     return (
@@ -136,48 +191,118 @@ export default function ChatGearCodingPanel({ isDarkMode, chatId, projectId }: C
         maxWidth: 360,
       }}
     >
-      <Box sx={{ px: 1.5, pt: 1.5, pb: 0.75, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <CodeIcon sx={{ fontSize: 18, color: text }} />
-          <Typography sx={{ color: text, fontSize: MENU_ACTION_TEXT_SIZE, fontWeight: 600 }}>
-            Coding agent
-          </Typography>
-          {!statusEnabled && <Chip size="small" label="выключен на сервере" color="warning" />}
-        </Box>
-
-        {!codingOn && (
-          <Alert severity="warning" sx={{ py: 0.25, fontSize: 12 }}>
-            Coding выключен — сообщения идут в обычный чат.
-          </Alert>
-        )}
-
-        <FormControlLabel
-          control={<Switch size="small" checked={codingOn} onChange={toggleCoding} disabled={!statusEnabled} />}
-          label={<Typography sx={{ color: text, fontSize: MENU_ACTION_TEXT_SIZE }}>Включить Coding</Typography>}
-        />
-
-        <FormControlLabel
-          control={<Switch size="small" checked={planOn} onChange={togglePlan} disabled={!codingOn || !statusEnabled} />}
-          label={<Typography sx={{ color: text, fontSize: MENU_ACTION_TEXT_SIZE }}>Plan mode (только чтение)</Typography>}
-        />
-      </Box>
-
+      {/* Всё в одном скролле — иначе тумблеры съедают высоту и workspace «уезжает» под пилюлю ввода */}
       <Box
         sx={{
           flex: 1,
           minHeight: 0,
           overflowY: 'auto',
           px: 1.5,
+          pt: 1.5,
           pb: 1.5,
           display: 'flex',
           flexDirection: 'column',
-          gap: 1.25,
+          gap: 1,
           ...CHAT_GEAR_SCROLL_AREA_NO_VISIBLE_SCROLLBAR_SX,
         }}
       >
-        <Typography variant="caption" sx={{ color: muted }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+          <CodeIcon sx={{ fontSize: 18, color: text }} />
+          <Typography sx={{ color: text, fontSize: MENU_ACTION_TEXT_SIZE, fontWeight: 600 }}>
+            Coding agent
+          </Typography>
+          {serverDisabled && <Chip size="small" label="выключен на сервере" color="warning" />}
+        </Box>
+
+        {serverDisabled ? (
+          <Alert severity="error" sx={{ py: 0.25, fontSize: 12 }}>
+            Coding agent отключён в конфиге сервера (`coding_agent.enabled` / `CODING_AGENT_ENABLED`).
+          </Alert>
+        ) : null}
+
+        {statusError && !serverDisabled ? (
+          <Alert severity="info" sx={{ py: 0.25, fontSize: 12 }}>
+            Статус сервера недоступен ({statusError}). Тумблер всё равно можно включить.
+          </Alert>
+        ) : null}
+
+        {!codingOn && !serverDisabled && (
+          <Alert severity="warning" sx={{ py: 0.25, fontSize: 12 }}>
+            Coding выключен — сообщения идут в обычный чат.
+          </Alert>
+        )}
+
+        <FormControlLabel
+          control={
+            <Switch
+              size="small"
+              checked={codingOn && !serverDisabled}
+              onChange={toggleCoding}
+              disabled={codingSwitchDisabled}
+            />
+          }
+          label={<Typography sx={{ color: text, fontSize: MENU_ACTION_TEXT_SIZE }}>Включить Coding</Typography>}
+        />
+
+        <FormControlLabel
+          control={<Switch size="small" checked={planOn} onChange={togglePlan} disabled={!codingOn || serverDisabled} />}
+          label={<Typography sx={{ color: text, fontSize: MENU_ACTION_TEXT_SIZE }}>Plan mode (только чтение)</Typography>}
+        />
+
+        <FormControlLabel
+          control={
+            <Switch
+              size="small"
+              checked
+              disabled
+            />
+          }
+          label={
+            <Typography sx={{ color: text, fontSize: MENU_ACTION_TEXT_SIZE }}>
+              Staging Accept/Reject (всегда в BUILD)
+            </Typography>
+          }
+        />
+
+        <FormControlLabel
+          control={
+            <Switch
+              size="small"
+              checked={bashApprovalOn}
+              onChange={toggleBashApproval}
+              disabled={!codingOn || serverDisabled || planOn}
+            />
+          }
+          label={
+            <Typography sx={{ color: text, fontSize: MENU_ACTION_TEXT_SIZE }}>
+              Bash approval (Allow once/session/always)
+            </Typography>
+          }
+        />
+
+        <FormControlLabel
+          control={
+            <Switch
+              size="small"
+              checked={allowMcpOn}
+              onChange={toggleAllowMcp}
+              disabled={!codingOn || serverDisabled}
+            />
+          }
+          label={
+            <Typography sx={{ color: text, fontSize: MENU_ACTION_TEXT_SIZE }}>
+              MCP вместе с Coding
+            </Typography>
+          }
+        />
+
+        <Typography variant="caption" sx={{ color: muted, mt: 0.5 }}>
           Workspace{project ? ` «${project.name}»` : ' (привяжите чат к проекту)'}
         </Typography>
+
+        <Alert severity="info" sx={{ py: 0.25, fontSize: 11 }}>
+          Папка ПК монтируется в Docker (F:/test_CLI → /workspaces/test_CLI). Дерево файлов — справа в чате.
+        </Alert>
 
         <WorkspacePicker
           value={workspaceDraft}
@@ -188,6 +313,25 @@ export default function ChatGearCodingPanel({ isDarkMode, chatId, projectId }: C
           showGlobalDefault
           autoPickDefault={codingOn}
         />
+
+        <Button
+          size="small"
+          variant={browserOpen ? 'outlined' : 'contained'}
+          disabled={!codingOn}
+          onClick={handleOpenBrowser}
+        >
+          {browserOpen ? 'Фокус на дерево файлов' : 'Открыть дерево файлов'}
+        </Button>
+
+        <Typography variant="caption" sx={{ color: muted }}>
+          {!planOn
+            ? 'BUILD: файлы ждут Accept/Reject. '
+            : ''}
+          {bashApprovalOn && !planOn
+            ? 'Bash требует approve. '
+            : 'Bash без approve. '}
+          {allowMcpOn ? 'MCP tools доступны в том же loop.' : 'MCP при Coding отключён.'}
+        </Typography>
 
         <Typography variant="caption" sx={{ color: muted }}>
           План (checklist)
@@ -200,7 +344,7 @@ export default function ChatGearCodingPanel({ isDarkMode, chatId, projectId }: C
           minRows={2}
           maxRows={6}
           disabled={!codingOn}
-          placeholder="- [ ] шаг 1&#10;- [ ] шаг 2"
+          placeholder={'- [ ] шаг 1\n- [ ] шаг 2'}
           value={draftPlan}
           onChange={(e) => {
             setDraftPlanState(e.target.value);

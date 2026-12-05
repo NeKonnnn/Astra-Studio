@@ -57,6 +57,7 @@ export function normalizeMcpToolCallRecord(raw: Record<string, unknown>): McpToo
     depth: optInt(raw.depth) ?? undefined,
     activity_kind: optStr(raw.activity_kind ?? raw.activityKind),
     llm_iteration: optInt(raw.llm_iteration ?? raw.llmIteration),
+    workspace: optStr(raw.workspace),
   };
 }
 

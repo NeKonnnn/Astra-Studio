@@ -8,10 +8,21 @@ import asyncio
 import time
 import logging
 
-from app.models.schemas import ChatResponse, ChatChoice, Message, AssistantMessage, UsageInfo, SystemMessage, UserMessage
+from app.models.schemas import (
+    ChatResponse,
+    ChatChoice,
+    Message,
+    AssistantMessage,
+    UsageInfo,
+    SystemMessage,
+    UserMessage,
+    ToolCall,
+    FunctionCall,
+)
 from app.utils import convert_to_dict_messages, format_messages_for_llama, estimate_tokens
 from app.core.config import settings
 from app.services.base_llm_handler import BaseLLMHandler
+from app.services.generators.tool_call_processor import ToolCallProcessor
 from app.utils.gguf_paths import resolve_gguf_path
 
 logger = logging.getLogger(__name__)
@@ -402,6 +413,36 @@ class LlamaHandler(BaseLLMHandler):
 
         self._ensure_keep_alive_loop()
 
+    def _messages_with_tools_prompt(
+        self,
+        messages: List[Message],
+        tools: Optional[List[Any]],
+    ) -> List[Message]:
+        """Добавляет текстовую инструкцию по tool_call — Qwen/llama.cpp часто игнорирует native tools."""
+        prompt = ToolCallProcessor.format_tools_prompt(tools)
+        if not prompt:
+            return messages
+        out: List[Message] = list(messages)
+        if out and isinstance(out[0], SystemMessage):
+            out[0] = SystemMessage(content=f"{out[0].content}\n\n{prompt}")
+        else:
+            out.insert(0, SystemMessage(content=prompt))
+        return out
+
+    def _tools_payload(self, tools: Optional[List[Any]]) -> Optional[List[Dict[str, Any]]]:
+        if not tools:
+            return None
+        payload: List[Dict[str, Any]] = []
+        for tool in tools:
+            try:
+                if hasattr(tool, "model_dump"):
+                    payload.append(tool.model_dump())
+                elif isinstance(tool, dict):
+                    payload.append(tool)
+            except Exception as exc:
+                logger.debug("skip tool dump: %s", exc)
+        return payload or None
+
     async def _try_create_completion(
         self,
         llama: Llama,
@@ -410,16 +451,41 @@ class LlamaHandler(BaseLLMHandler):
         max_tokens: int,
         stream: bool,
         enable_thinking: Optional[bool] = None,
+        tools: Optional[List[Any]] = None,
+        tool_choice: Optional[Union[str, Dict[str, Any]]] = None,
     ) -> Union[Dict[str, Any], AsyncGenerator[Dict[str, Any], None]]:
+        tools_payload = self._tools_payload(tools)
+        messages_for_call = self._messages_with_tools_prompt(messages, tools)
 
         def create_completion(messages_formatter: Callable):
-            formatted_messages = messages_formatter(messages)
+            formatted_messages = messages_formatter(messages_for_call)
             kwargs: Dict[str, Any] = {
                 "messages": formatted_messages,
                 "temperature": temperature,
                 "max_tokens": max_tokens,
                 "stream": stream,
             }
+            # Native tools — если сигнатура/handler поддерживает; иначе остаётся prompt-FC.
+            if tools_payload:
+                try:
+                    params = inspect.signature(llama.create_chat_completion).parameters
+                    accepts_tools = "tools" in params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                    )
+                except (TypeError, ValueError):
+                    accepts_tools = False
+                if accepts_tools:
+                    kwargs["tools"] = tools_payload
+                    if tool_choice is not None:
+                        kwargs["tool_choice"] = tool_choice
+                    else:
+                        kwargs["tool_choice"] = "auto"
+                    logger.info(
+                        "Passing %s native tools to create_chat_completion (tool_choice=%s)",
+                        len(tools_payload),
+                        kwargs.get("tool_choice"),
+                    )
+
             if enable_thinking is None:
                 return llama.create_chat_completion(**kwargs)
 
@@ -483,6 +549,8 @@ class LlamaHandler(BaseLLMHandler):
         stream: bool = False,
         chat_model_id: Optional[str] = None,
         enable_thinking: Optional[bool] = None,
+        tools: Optional[List[Any]] = None,
+        tool_choice: Optional[Union[str, Dict[str, Any]]] = None,
     ) -> Union[ChatResponse, AsyncGenerator[str, None]]:
         if not self.is_loaded():
             raise ValueError("Model not loaded")
@@ -528,6 +596,8 @@ class LlamaHandler(BaseLLMHandler):
                         max_tokens,
                         stream=True,
                         enable_thinking=enable_thinking,
+                        tools=tools,
+                        tool_choice=tool_choice,
                     )
                     logger.info(
                         "Stream [%s] started in %.2fs (replicas=%s)",
@@ -570,15 +640,57 @@ class LlamaHandler(BaseLLMHandler):
                 max_tokens,
                 stream=False,
                 enable_thinking=enable_thinking,
+                tools=tools,
+                tool_choice=tool_choice,
             )
             logger.info(f"Response [{slot_id}] in {time.time() - start_time:.2f}s")
             return self._format_response(response, slot_id)
         finally:
             slot.gen_lock.release()
 
+    def _normalize_tool_calls(self, raw_calls: Any) -> List[ToolCall]:
+        out: List[ToolCall] = []
+        if not raw_calls:
+            return out
+        for i, tc in enumerate(raw_calls):
+            try:
+                if isinstance(tc, ToolCall):
+                    out.append(tc)
+                    continue
+                data = tc if isinstance(tc, dict) else {}
+                fn = data.get("function") or {}
+                name = str(fn.get("name") or "").strip()
+                if not name:
+                    continue
+                args = fn.get("arguments", {})
+                if not isinstance(args, str):
+                    args = json.dumps(args or {}, ensure_ascii=False)
+                out.append(
+                    ToolCall(
+                        id=str(data.get("id") or f"call_{i}_{int(time.time())}"),
+                        type="function",
+                        function=FunctionCall(name=name, arguments=args),
+                    )
+                )
+            except Exception as exc:
+                logger.debug("skip malformed tool_call: %s", exc)
+        return out
+
     def _format_response(self, raw_response: Dict[str, Any], response_model_id: str) -> ChatResponse:
         choice = raw_response["choices"][0]
         message = choice["message"]
+        content = message.get("content")
+        tool_calls = self._normalize_tool_calls(message.get("tool_calls"))
+        finish_reason = choice.get("finish_reason", "stop")
+
+        if content and not tool_calls:
+            cleaned, extracted = ToolCallProcessor.extract_tool_calls(str(content))
+            if extracted:
+                content = cleaned
+                tool_calls = extracted
+                finish_reason = "tool_calls"
+                logger.info("Extracted %s tool call(s) from assistant content", len(extracted))
+
         return ChatResponse(
             id=f"chatcmpl-{int(time.time())}",
             created=int(time.time()),
@@ -587,10 +699,11 @@ class LlamaHandler(BaseLLMHandler):
                 ChatChoice(
                     index=0,
                     message=AssistantMessage(
-                        role=message["role"],
-                        content=message["content"],
+                        role=message.get("role", "assistant"),
+                        content=content,
+                        tool_calls=tool_calls or None,
                     ),
-                    finish_reason=choice.get("finish_reason", "stop"),
+                    finish_reason=finish_reason,
                 )
             ],
             usage=UsageInfo(

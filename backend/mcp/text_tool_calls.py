@@ -16,6 +16,14 @@ _FUNCTION_TAG = re.compile(
     r"<function=([^>\s]+)>(.*?)</function>", re.DOTALL | re.IGNORECASE
 )
 _FUNCTION_SELF = re.compile(r"<function=([^>/\s]+)\s*/?\s*>", re.IGNORECASE)
+_QWEN_PARAM = re.compile(
+    r"<parameter=([^>\s]+)>\s*([\s\S]*?)\s*</parameter>",
+    re.IGNORECASE,
+)
+_XML_PARAM = re.compile(
+    r'<parameter\s+name=["\'](\w+)["\']>([\s\S]*?)</parameter>',
+    re.IGNORECASE,
+)
 _JSON_FENCE = re.compile(
     r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE
 )
@@ -257,7 +265,16 @@ def extract_tool_calls_from_content(text: str) -> Tuple[str, List[ToolCall]]:
                 return parsed if isinstance(parsed, dict) else {}
             except json.JSONDecodeError:
                 return {}
-        return {}
+        # Qwen/Hermes: <parameter=path>...</parameter>
+        args: Dict[str, Any] = {
+            pm.group(1): pm.group(2).strip() for pm in _QWEN_PARAM.finditer(body)
+        }
+        if args:
+            return args
+        args = {
+            pm.group(1): pm.group(2).strip() for pm in _XML_PARAM.finditer(body)
+        }
+        return args
 
     for block in _TOOL_CALL_BLOCK.findall(text):
         block = block.strip()

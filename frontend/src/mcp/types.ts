@@ -107,6 +107,8 @@ export interface McpToolCallRecord {
   depth?: number;
   activity_kind?: McpActivityKind;
   llm_iteration?: number | null;
+  /** Coding agent: абсолютный workspace path (для Open file). */
+  workspace?: string;
 }
 
 /** Объединённая карточка tool start + end для UI. */
@@ -122,6 +124,8 @@ export interface McpToolExecution {
   result_preview?: string;
   error?: string | null;
   duration_ms?: number;
+  /** Coding agent workspace */
+  workspace?: string;
   download_urls?: Array<{ url: string; label?: string; mime?: string }>;
   has_image?: boolean;
   has_audio?: boolean;

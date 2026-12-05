@@ -109,6 +109,20 @@ describe('ChatInputStatusCluster', () => {
     expect(many.container.querySelector('button')).toBeNull();
   });
 
+  it('coding: подпись Coding, клик снимает режим', () => {
+    const onCodingToggle = jest.fn();
+    const a = renderCluster({ codingActive: true, onCodingToggle });
+    expect(a.container).toHaveTextContent('Coding');
+    expect(a.title).toBe('Coding включён. Нажмите, чтобы отключить.');
+    fireEvent.click(a.container.querySelector('button')!);
+    expect(onCodingToggle).toHaveBeenCalledTimes(1);
+    a.container.remove();
+
+    const b = renderCluster({ codingActive: true });
+    expect(b.title).toBe('Coding включён.');
+    expect(b.container.querySelector('button')).toBeNull();
+  });
+
   it('артефакты: подсказка по умолчанию, пользовательская, и вариант без обработчика', () => {
     const onArtifactsToggle = jest.fn();
     const a = renderCluster({ artifactsActive: true, onArtifactsToggle });

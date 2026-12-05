@@ -43,6 +43,15 @@ _XML_PARAM_RE = re.compile(
     r'<parameter\s+name=["\'](\w+)["\']>([\s\S]*?)</parameter>',
     re.IGNORECASE,
 )
+# Qwen/Hermes: <function=write_file><parameter=path>...</parameter></function>
+_FUNCTION_TAG_RE = re.compile(
+    r"<function=([^>\s]+)>(.*?)</function>",
+    re.DOTALL | re.IGNORECASE,
+)
+_QWEN_PARAM_RE = re.compile(
+    r"<parameter=([^>\s]+)>\s*([\s\S]*?)\s*</parameter>",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -67,10 +76,19 @@ def _fenced_tool_call(match: re.Match) -> Optional[tuple[str, str]]:
     return tag, content
 
 
-def _xml_invoke_to_content(tool_name: str, body: str) -> str:
+def _params_from_body(body: str) -> Dict[str, Any]:
     args: Dict[str, Any] = {}
-    for pm in _XML_PARAM_RE.finditer(body):
+    for pm in _QWEN_PARAM_RE.finditer(body or ""):
         args[pm.group(1)] = pm.group(2).strip()
+    if args:
+        return args
+    for pm in _XML_PARAM_RE.finditer(body or ""):
+        args[pm.group(1)] = pm.group(2).strip()
+    return args
+
+
+def _xml_invoke_to_content(tool_name: str, body: str) -> str:
+    args = _params_from_body(body)
     if tool_name in _CODE_FENCE_TAGS and "command" in args:
         return args["command"]
     if tool_name == "python" and "code" in args:
@@ -124,11 +142,31 @@ def parse_tool_blocks(text: str, *, skip_fenced: bool = False) -> List[ParsedToo
             blocks.append(ParsedToolBlock(tool, content))
 
     if not blocks:
-        for inv_name, inv_body in _XML_INVOKE_RE.finditer(text):
-            name = inv_name.group(1).lower()
+        # Qwen: <tool_call><function=write_file><parameter=path>...</parameter></function></tool_call>
+        for outer in _TOOL_CALL_BLOCK_RE.finditer(text):
+            body = outer.group(1) or ""
+            if body.strip().startswith("{"):
+                continue
+            for m in _FUNCTION_TAG_RE.finditer(body):
+                name = (m.group(1) or "").lower()
+                if name not in CODING_TOOL_TAGS:
+                    continue
+                blocks.append(ParsedToolBlock(name, _xml_invoke_to_content(name, m.group(2) or "")))
+        if not blocks:
+            for m in _FUNCTION_TAG_RE.finditer(text):
+                name = (m.group(1) or "").lower()
+                if name not in CODING_TOOL_TAGS:
+                    continue
+                blocks.append(ParsedToolBlock(name, _xml_invoke_to_content(name, m.group(2) or "")))
+
+    if not blocks:
+        # finditer даёт Match, не tuple — иначе: cannot unpack non-iterable re.Match object
+        for m in _XML_INVOKE_RE.finditer(text):
+            name = (m.group(1) or "").lower()
             if name not in CODING_TOOL_TAGS:
                 continue
-            blocks.append(ParsedToolBlock(name, _xml_invoke_to_content(name, inv_body.group(2))))
+            body = m.group(2) or ""
+            blocks.append(ParsedToolBlock(name, _xml_invoke_to_content(name, body)))
 
     return blocks
 
