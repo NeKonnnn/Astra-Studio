@@ -25,6 +25,7 @@ MUTATING_TOOLS: FrozenSet[str] = frozenset(
         "bash",
         "python",
         "todowrite",
+        "delegate_task",
     }
 )
 

@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { io, Socket } from 'socket.io-client';
 import { CHAT_DELETED_EVENT, useAppActions, useAppContext } from './AppContext';
 import type { Chat, Message, MultiLLMResponseSlot } from './AppContext';
@@ -405,7 +406,8 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     isStoppedRef.current = session.isStopped;
     multiLLMResponsesRef.current = session.multiLLMResponses;
     expectedModelsCountRef.current = session.expectedModelsCount;
-    mcpToolCallsRef.current = session.mcpToolCalls;
+    // Копия массива: иначе append в ref мутировал бы session до persist.
+    mcpToolCallsRef.current = [...(session.mcpToolCalls || [])];
     regenerationStateRef.current = session.regeneration;
     activeRequestIdRef.current = session.requestId;
     if (session.regeneration?.isRegenerating) {
@@ -814,6 +816,9 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     });
 
     newSocket.on('generation_stopped', (data) => {
+      window.dispatchEvent(
+        new CustomEvent('astrachatCodingProgress', { detail: { active: false } }),
+      );
       handleServerMessage({ type: 'stopped', ...data });
     });
 
@@ -830,14 +835,23 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       handleServerMessage({ type: 'multi_llm_complete', ...data });
     });
 
-    newSocket.on('chat_mcp_event', (data) => {
+    newSocket.on('chat_mcp_event', (data, ack) => {
+      const finish = () => {
+        if (typeof ack === 'function') ack();
+      };
       const et = data?.type;
       // Игнорируем служебные coding-события (agent_step/content_delta и т.п.) —
       // иначе UI рисует «Выполняется tool…» с пустым Input {}.
       if (et && et !== 'mcp_tool_start' && et !== 'mcp_tool_end' && et !== 'mcp_tool_plan') {
+        finish();
         return;
       }
-      handleServerMessage({ ...data, type: 'mcp_event', mcp_event_type: data.type });
+      try {
+        handleServerMessage({ ...data, type: 'mcp_event', mcp_event_type: data.type });
+      } finally {
+        // Ack после flushSync старта: сервер не начинает tool, пока шаг не в DOM.
+        finish();
+      }
     });
 
     newSocket.on('chat_coding_event', (data) => {
@@ -944,6 +958,37 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         const chatId = currentChatIdRef.current;
         setApprovedPlan(chatId, String(data.plan));
         setDraftPlan(chatId, String(data.plan));
+        return;
+      }
+      if (data?.type === 'llm_wait' || data?.type === 'agent_step') {
+        const msg = String(data.message || '').trim();
+        if (msg || data?.type === 'llm_wait') {
+          window.dispatchEvent(
+            new CustomEvent('astrachatCodingProgress', {
+              detail: {
+                active: true,
+                message: msg || 'Ждём ответ модели…',
+                round: typeof data.round === 'number' ? data.round : undefined,
+                elapsedSec: typeof data.elapsed_sec === 'number' ? data.elapsed_sec : 0,
+                heartbeat: typeof data.heartbeat === 'number' ? data.heartbeat : 0,
+                phase: 'llm_wait',
+              },
+            }),
+          );
+        }
+        return;
+      }
+      if (data?.type === 'llm_wait_done') {
+        window.dispatchEvent(
+          new CustomEvent('astrachatCodingProgress', {
+            detail: {
+              active: true,
+              message: String(data.message || 'Модель ответила').trim(),
+              round: typeof data.round === 'number' ? data.round : undefined,
+              phase: 'tools',
+            },
+          }),
+        );
         return;
       }
       if (data?.type === 'content_delta' && data.delta) {
@@ -1864,6 +1909,9 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         break;
 
       case 'complete': {
+        window.dispatchEvent(
+          new CustomEvent('astrachatCodingProgress', { detail: { active: false } }),
+        );
         // Если текущий запрос является multi-LLM (флаг остаётся true весь жизненный
         // цикл запроса, до следующего sendMessage), полностью игнорируем chat_complete:
         // финализация уже выполнена в multi_llm_complete, создавать обычное сообщение
@@ -2191,6 +2239,9 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         break;
         
       case 'stopped':
+        window.dispatchEvent(
+          new CustomEvent('astrachatCodingProgress', { detail: { active: false } }),
+        );
         if (currentChatIdRef.current) {
           setChatLoading(currentChatIdRef.current, false);
         }
@@ -2198,10 +2249,41 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         expectMultiLlmResponseRef.current = false;
         clearRegenerationUi();
         
-        // Убираем флаг стриминга у текущего сообщения
+        // Убираем флаг стриминга и оставляем уже вызванные инструменты / staged-правки.
         if (currentChatIdRef.current && currentMessageRef.current) {
-          updateMessage(currentChatIdRef.current, currentMessageRef.current, undefined, false);
+          const stoppedCalls = normalizeMcpToolCallList(data?.mcp_tool_calls);
+          updateMessage(
+            currentChatIdRef.current,
+            currentMessageRef.current,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            stoppedCalls.length ? stoppedCalls : undefined,
+          );
           currentMessageRef.current = null;
+        }
+        const stoppedPending = Array.isArray(data?.coding_pending_changes)
+          ? data.coding_pending_changes
+          : [];
+        for (const item of stoppedPending) {
+          if (!item || typeof item !== 'object' || !item.path) continue;
+          window.dispatchEvent(
+            new CustomEvent('astrachatCodingPendingChange', {
+              detail: {
+                workspace: String(item.workspace || ''),
+                path: String(item.path),
+                action: String(item.action || 'write'),
+                content: item.content == null ? null : String(item.content),
+                oldContent: item.old_content == null ? null : String(item.old_content),
+                diff: item.diff == null ? null : String(item.diff),
+                timestamp: typeof item.timestamp === 'number' ? item.timestamp * 1000 : Date.now(),
+              },
+            }),
+          );
         }
         // Multi-LLM: снять стриминг у сообщения, затем полностью очистить refs,
         // чтобы запоздалые multi_llm_chunk/complete (уже в полёте) не создали новых сообщений.
@@ -2262,27 +2344,50 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         const record = mcpRecordFromEvent(data, eventType);
         // Дубли (повторная доставка / уже в снимке resume) по call_id+type игнорируем.
         if (mcpToolCallsRef.current.some((r) => sameMcpRecord(r, record))) break;
+        const chatId =
+          currentChatIdRef.current
+          || routedSession?.chatId
+          || (typeof data?.conversation_id === 'string' ? data.conversation_id.trim() : '')
+          || null;
         dispatchMcpToolActivity(
           record,
           eventType === 'mcp_tool_start' ? 'start' : 'end',
-          currentChatIdRef.current,
+          chatId,
         );
         mcpToolCallsRef.current = [...mcpToolCallsRef.current, record];
-        const chatId = currentChatIdRef.current;
-        const msgId = currentMessageRef.current || multiLLMMessageRef.current;
+        // Если session.messageId ещё не проставлен — берём последний assistant в чате.
+        let msgId = currentMessageRef.current || multiLLMMessageRef.current || routedSession?.messageId || null;
+        if (!msgId && chatId) {
+          const fallbackId = getFreshChatById(chatId)?.messages.slice().reverse().find(
+            (m: Message) => m.role === 'assistant',
+          )?.id;
+          if (fallbackId) {
+            msgId = fallbackId;
+            currentMessageRef.current = fallbackId;
+          }
+        }
         if (chatId && msgId) {
-          updateMessage(
-            chatId,
-            msgId,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            [...mcpToolCallsRef.current],
-          );
+          // Start tool → держим пузырь в live-режиме (шиммер «выполняется…»).
+          const markStreaming = eventType === 'mcp_tool_start' ? true : undefined;
+          const calls = [...mcpToolCallsRef.current];
+          const targetChatId = chatId;
+          const targetMessageId = msgId;
+          const apply = () =>
+            updateMessage(
+              targetChatId,
+              targetMessageId,
+              undefined,
+              markStreaming,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              calls,
+            );
+          // Start коммитим сразу: end в том же тике не должен затереть «выполняется» до кадра.
+          if (eventType === 'mcp_tool_start') flushSync(apply);
+          else apply();
         }
         persistActiveSession(activeRequestIdRef.current || routedSession?.requestId);
         break;
@@ -2353,6 +2458,10 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     touchStreamActivity();
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('astrachat-abort-follow-ups'));
+      // Сброс coding-heartbeat, чтобы статус прошлого run не висел на новых пузырях.
+      window.dispatchEvent(
+        new CustomEvent('astrachatCodingProgress', { detail: { active: false } }),
+      );
     }
 
     expectMultiLlmResponseRef.current = Boolean(expectMultiLlm);

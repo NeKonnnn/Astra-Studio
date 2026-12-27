@@ -109,6 +109,10 @@ export interface McpToolCallRecord {
   llm_iteration?: number | null;
   /** Coding agent: абсолютный workspace path (для Open file). */
   workspace?: string;
+  /** Cursor-style подписи: running / completed / failed. */
+  display_labels?: { running?: string; completed?: string; failed?: string };
+  /** Актуальная подпись для текущего события (start→running, end→done/fail). */
+  display_label?: string;
 }
 
 /** Объединённая карточка tool start + end для UI. */
@@ -141,6 +145,8 @@ export interface McpToolExecution {
   depth?: number;
   activity_kind?: McpActivityKind;
   children?: McpToolExecution[];
+  display_labels?: { running?: string; completed?: string; failed?: string };
+  display_label?: string;
 }
 
 export interface McpCredentialsMetadata {

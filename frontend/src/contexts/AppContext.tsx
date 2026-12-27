@@ -114,6 +114,19 @@ export interface Message {
     parent_call_id?: string | null;
     depth?: number;
     activity_kind?: string;
+    display_labels?: { running?: string; completed?: string; failed?: string };
+    display_label?: string;
+    workspace?: string;
+  }>;
+  /** Staged-правки coding agent, которые ещё не приняты (переживают Stop и F5). */
+  codingPendingChanges?: Array<{
+    workspace: string;
+    path: string;
+    action: 'write' | 'edit' | 'delete' | 'patch' | string;
+    content: string | null;
+    oldContent?: string | null;
+    diff?: string | null;
+    timestamp?: number;
   }>;
   /** Динамические follow-up подсказки (генерируются фоновым LLM-запросом) */
   followUpSuggestions?: ChatInputSuggestion[];
@@ -1384,7 +1397,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Полные чаты с base64-картинками быстро превышают квоту (~5 МБ) → QuotaExceededError.
   useEffect(() => {
     const stripHeavyMessage = (msg: Message): Message => {
-      const { inlineAttachments, inlineAttachmentVariants, documentSearch, mcpToolCalls, ...rest } = msg;
+      const { inlineAttachments, inlineAttachmentVariants, documentSearch, mcpToolCalls, codingPendingChanges: _pendingDrop, ...rest } = msg;
       const slim: Message = { ...rest };
       // Превью картинок (data URL) — главный раздуватель квоты; имена/типы оставляем.
       if (inlineAttachments?.length) {

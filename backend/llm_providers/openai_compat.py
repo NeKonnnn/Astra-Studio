@@ -1780,10 +1780,19 @@ class OpenAICompatProvider(LLMProvider):
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice if tool_choice is not None else "auto"
+        http_timeout_override: Optional[float] = None
         if request_extra:
             for k, v in request_extra.items():
-                if v is not None:
-                    payload[k] = v
+                if v is None:
+                    continue
+                # Служебный override таймаута httpx — не уходит в JSON body LLM.
+                if k == "_http_timeout":
+                    try:
+                        http_timeout_override = float(v)
+                    except (TypeError, ValueError):
+                        http_timeout_override = None
+                    continue
+                payload[k] = v
         cef_rid = uuid.uuid4().hex
         log_cef_int003_llm_request(
             base_url=self.base_url,
@@ -1792,7 +1801,8 @@ class OpenAICompatProvider(LLMProvider):
             request_uuid=cef_rid,
         )
         async with httpx.AsyncClient(
-            timeout=self._request_timeout(), verify=self._http_verify()
+            timeout=self._request_timeout(http_timeout_override),
+            verify=self._http_verify(),
         ) as client:
             try:
                 # 429 от шлюза (лимит запросов) - пауза и повтор. 24.09 после

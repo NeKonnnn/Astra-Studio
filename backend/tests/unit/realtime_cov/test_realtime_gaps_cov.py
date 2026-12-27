@@ -147,6 +147,9 @@ class FakeSioMin:
 
     async def emit(self, name, payload=None, room=None, **kw):
         self.emitted.append((name, payload, room))
+        cb = kw.get("callback")
+        if callable(cb):
+            cb()
 
     async def save_session(self, sid, session):
         self.sessions[sid] = session

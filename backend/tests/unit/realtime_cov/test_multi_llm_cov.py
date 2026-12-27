@@ -130,6 +130,9 @@ class CollectSio:
             self._failed += 1
             raise RuntimeError("socket closed")
         self.emitted.append((name, payload, room))
+        cb = kw.get("callback")
+        if callable(cb):
+            cb()
 
     def payloads(self, name):
         return [p for n, p, _ in self.emitted if n == name]

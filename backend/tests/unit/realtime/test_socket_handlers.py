@@ -26,6 +26,9 @@ class FakeSio:
 
     async def emit(self, name, payload=None, room=None, **kwargs):
         self.emitted.append((name, payload, room))
+        cb = kwargs.get("callback")
+        if callable(cb):
+            cb()
 
     async def save_session(self, sid, session):
         self.sessions[sid] = session

@@ -125,6 +125,17 @@ describe('StatusToast', () => {
     expect(second).toHaveBeenCalledTimes(1);
   });
 
+  it('renders an action button and calls onAction', () => {
+    const onAction = jest.fn();
+    render(
+      <StatusToast type="warning" message="Нужно обновить" actionLabel="Открыть" onAction={onAction} />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть' }));
+
+    expect(onAction).toHaveBeenCalledTimes(1);
+  });
+
   it('clears its timer on unmount', () => {
     const onClose = jest.fn();
     const { unmount } = render(<StatusToast type="info" message="М" onClose={onClose} autoDismissMs={1000} />);

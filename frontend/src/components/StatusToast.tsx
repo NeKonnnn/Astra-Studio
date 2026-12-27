@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Box, IconButton, Typography } from '@mui/material';
+import { Box, Button, IconButton, Typography } from '@mui/material';
 import {
   CheckCircleOutline as SuccessIcon,
   WarningAmberOutlined as WarningIcon,
@@ -39,6 +39,9 @@ export interface StatusToastProps {
   zIndexOffset?: number;
   /** null — без автоскрытия; по умолчанию STATUS_TOAST_AUTO_DISMISS_MS при наличии onClose */
   autoDismissMs?: number | null;
+  /** Необязательная кнопка действия справа от текста (например «Открыть»). */
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 function ensureToastStack(): HTMLElement {
@@ -81,6 +84,8 @@ export default function StatusToast({
   ariaLabel = 'Закрыть уведомление',
   fixed = false,
   autoDismissMs = STATUS_TOAST_AUTO_DISMISS_MS,
+  actionLabel,
+  onAction,
 }: StatusToastProps) {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -142,6 +147,23 @@ export default function StatusToast({
       >
         {message}
       </Typography>
+      {actionLabel && onAction ? (
+        <Button
+          size="small"
+          onClick={onAction}
+          sx={{
+            color: STATUS_TOAST_TEXT,
+            textTransform: 'none',
+            fontWeight: 600,
+            flexShrink: 0,
+            minWidth: 0,
+            px: 1,
+            '&:hover': { bgcolor: 'rgba(255,255,255,0.08)' },
+          }}
+        >
+          {actionLabel}
+        </Button>
+      ) : null}
       {onClose ? (
         <IconButton
           size="small"

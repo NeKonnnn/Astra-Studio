@@ -65,7 +65,10 @@ import {
   ChatWorkspaceViewerProvider,
   useChatWorkspaceViewer,
 } from '../contexts/ChatWorkspaceViewerContext';
-import { CodingWorkspaceBrowserProvider } from '../contexts/CodingWorkspaceBrowserContext';
+import {
+  CodingWorkspaceBrowserProvider,
+  useCodingWorkspaceBrowser,
+} from '../contexts/CodingWorkspaceBrowserContext';
 import ChatWorkspaceViewerOverlay from '../components/chat/ChatWorkspaceViewerOverlay';
 import { CodingWorkbenchSplit } from '../components/coding/CodingWorkspaceBrowser';
 import CodingSlashMenu from '../components/coding/CodingSlashMenu';
@@ -172,6 +175,7 @@ import {
   filterToolCallsForChainStep,
   mergeMcpToolCalls,
 } from '../mcp/utils/mergeToolCalls';
+import { toolStatusLabel } from '../mcp/utils/toolLabels';
 import McpLiveToolsIndicator from '../mcp/components/McpLiveToolsIndicator';
 import ChatInputSuggestions from '../components/ChatInputSuggestions';
 import MessageFollowUpSuggestions from '../components/MessageFollowUpSuggestions';
@@ -416,20 +420,15 @@ function ChatThinkingIndicator({
                   animation: 'thinking 2s ease-in-out infinite',
                 }}
               />
-              <Typography variant="caption" sx={{ opacity: 0.8, fontSize: '0.75rem', fontWeight: 500 }}>
-                {agentName?.trim() || 'AstraChat'}
-              </Typography>
+              <ThinkingShimmerText isDarkMode={isDarkMode} fontSize="0.75rem" fontWeight={500}>
+                {`${agentName?.trim() || 'AstraStudio'}\u00A0\u00A0думает\u00A0${timerLabel}`}
+              </ThinkingShimmerText>
               <Typography variant="caption" sx={{ ml: 'auto', opacity: 0.6, fontSize: '0.7rem' }}>
                 {new Date().toLocaleTimeString('ru-RU', {
                   hour: '2-digit',
                   minute: '2-digit',
                 })}
               </Typography>
-            </Box>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minHeight: '24px' }}>
-              <ThinkingShimmerText isDarkMode={isDarkMode} fontSize="0.875rem" fontWeight={500}>
-                {`думает...\u00A0${timerLabel}`}
-              </ThinkingShimmerText>
             </Box>
           </CardContent>
         </Card>
@@ -532,6 +531,8 @@ interface MessageCardProps {
    */
   inlineAwaitingTokens?: boolean;
   awaitingStartedAtMs?: number | null;
+  /** Live start-события из сокета (пока message.mcpToolCalls ещё не догнал). */
+  liveMcpToolCalls?: Message['mcpToolCalls'];
   interfaceSettings: {
     userNoBorder: boolean;
     assistantNoBorder: boolean;
@@ -715,7 +716,7 @@ const VIRTUOSO_LIST_COMPONENTS = { Footer: VirtuosoMessagesEndAnchor };
 const MessageCardComponent = ({
   message, index, navIndex, isPairStart, isSelected, nextMessageId,
   shareMode, isSpeaking, isDarkMode, isLastChatMessage, inlineAwaitingTokens = false,
-  awaitingStartedAtMs = null, interfaceSettings, username, dataRef,
+  awaitingStartedAtMs = null, liveMcpToolCalls, interfaceSettings, username, dataRef,
 }: MessageCardProps): React.ReactElement => {
   const isUser = message.role === 'user';
   const [isHovered, setIsHovered] = useState(false);
@@ -1002,22 +1003,75 @@ const MessageCardComponent = ({
       : null;
   const inlineAwaitingLabel = formatGenerationDuration(inlineAwaitingSec ?? 0);
 
-  // Пока крутится tool — показываем имя инструмента, а не «думает».
+  // message.mcpToolCalls + live start из сокета (если updateMessage отстаёт).
+  const displayMcpToolCalls = useMemo(() => {
+    if (isUser) return message.mcpToolCalls;
+    const base = message.mcpToolCalls || [];
+    const live = liveMcpToolCalls || [];
+    if (!live.length) return base.length ? base : undefined;
+    const byKey = new Map<string, NonNullable<Message['mcpToolCalls']>[number]>();
+    for (const rec of [...base, ...live]) {
+      const key = `${rec.call_id || ''}:${rec.type}:${rec.qualified_name || rec.tool}`;
+      byKey.set(key, rec);
+    }
+    return Array.from(byKey.values());
+  }, [isUser, message.mcpToolCalls, liveMcpToolCalls]);
+
+  // Пока крутится tool — human-readable статус (как в Cursor), а не «думает».
   const runningToolLabel = useMemo(() => {
-    if (isUser || !message.mcpToolCalls?.length) return null;
-    const running = mergeMcpToolCalls(message.mcpToolCalls).filter((x) => x.status === 'running');
+    if (isUser || !displayMcpToolCalls?.length) return null;
+    const running = mergeMcpToolCalls(displayMcpToolCalls).filter((x) => x.status === 'running');
     if (!running.length) return null;
     const last = running[running.length - 1];
-    const agentName =
-      last.tool === 'subagent' &&
-      typeof last.arguments?.agent_name === 'string' &&
-      last.arguments.agent_name.trim()
-        ? last.arguments.agent_name.trim()
-        : '';
-    const name = agentName || last.tool || last.qualified_name || 'tool';
+    const name = toolStatusLabel(
+      {
+        tool: last.tool,
+        qualified_name: last.qualified_name,
+        arguments: last.arguments,
+        display_labels: last.display_labels,
+        display_label: last.display_label,
+      },
+      'running',
+    );
     if (running.length === 1) return name;
     return `${name} (+${running.length - 1})`;
-  }, [isUser, message.mcpToolCalls]);
+  }, [isUser, displayMcpToolCalls]);
+
+  const { liveProgress: codingLiveProgress } = useCodingWorkspaceBrowser();
+  // Только на активной генерации этого пузыря — иначе статус «утекает» на старые сообщения.
+  const codingProgressLabel = useMemo(() => {
+    const isActiveBubble = Boolean(message.isStreaming || inlineAwaitingTokens);
+    if (isUser || !isActiveBubble || !codingLiveProgress?.active || !codingLiveProgress.message) {
+      return null;
+    }
+    return codingLiveProgress.message;
+  }, [isUser, message.isStreaming, inlineAwaitingTokens, codingLiveProgress]);
+
+  const assistantBrandName =
+    message.chainCurrentAgent?.agentName?.trim()
+    || message.chainSteps?.[message.chainSteps.length - 1]?.agentName?.trim()
+    || 'AstraStudio';
+  const mediaGenerating = Boolean(message.isImageGenerating || message.isVideoGenerating);
+  const headerLive =
+    !isUser
+    && !mediaGenerating
+    && (Boolean(runningToolLabel)
+      || Boolean(codingProgressLabel)
+      || Boolean(message.isStreaming)
+      || inlineAwaitingTokens);
+  const headerTimer =
+    runningToolLabel || message.isStreaming || inlineAwaitingTokens
+      ? generationLabel || (inlineAwaitingTokens ? inlineAwaitingLabel : null)
+      : generationLabel;
+  const headerStatusText = runningToolLabel
+    ? `${runningToolLabel}${headerTimer ? `\u00A0${headerTimer}` : ''}`
+    : codingProgressLabel
+      ? `${codingProgressLabel}${headerTimer ? `\u00A0${headerTimer}` : ''}`
+      : headerLive
+        ? `думает${headerTimer ? `\u00A0${headerTimer}` : ''}`
+        : !mediaGenerating && generationLabel
+          ? `думал ${generationLabel}`
+          : null;
 
   const messageContent = (
     <>
@@ -1033,40 +1087,40 @@ const MessageCardComponent = ({
             src="/astra.png"
           />
         )}
-        <Typography variant="caption" sx={{ opacity: 0.8, fontSize: '0.75rem', fontWeight: 500 }}>
-          {isUser
-            ? (interfaceSettings.showUserName && username ? username : 'Вы')
-            : (message.chainCurrentAgent?.agentName?.trim()
-              || message.chainSteps?.[message.chainSteps.length - 1]?.agentName?.trim()
-              || 'AstraChat')}
-        </Typography>
-        {!isUser && (runningToolLabel || generationLabel) ? (
-          message.isStreaming ? (
-            <ThinkingShimmerText
-              isDarkMode={isDarkMode}
-              fontSize="0.7rem"
-              fontWeight={500}
-              sx={{ ml: 1, whiteSpace: 'nowrap', maxWidth: 280 }}
-            >
-              {runningToolLabel
-                ? `выполняется ${runningToolLabel}${generationLabel ? `\u00A0${generationLabel}` : ''}`
-                : `думает ${generationLabel}`}
-            </ThinkingShimmerText>
-          ) : (
-            <Typography
-              variant="caption"
-              sx={{
-                ml: 1,
-                opacity: 0.65,
-                fontSize: '0.7rem',
-                fontWeight: 500,
-                color: 'text.secondary',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {`думал ${generationLabel}`}
-            </Typography>
-          )
+        {isUser ? (
+          <Typography variant="caption" sx={{ opacity: 0.8, fontSize: '0.75rem', fontWeight: 500 }}>
+            {interfaceSettings.showUserName && username ? username : 'Вы'}
+          </Typography>
+        ) : headerLive ? (
+          <ThinkingShimmerText
+            isDarkMode={isDarkMode}
+            fontSize="0.75rem"
+            fontWeight={500}
+            sx={{ opacity: 0.95, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}
+          >
+            {headerStatusText
+              ? `${assistantBrandName}\u00A0\u00A0${headerStatusText}`
+              : assistantBrandName}
+          </ThinkingShimmerText>
+        ) : (
+          <Typography variant="caption" sx={{ opacity: 0.8, fontSize: '0.75rem', fontWeight: 500 }}>
+            {assistantBrandName}
+          </Typography>
+        )}
+        {!isUser && headerStatusText && !headerLive ? (
+          <Typography
+            variant="caption"
+            sx={{
+              ml: 1,
+              opacity: 0.65,
+              fontSize: '0.75rem',
+              fontWeight: 500,
+              color: 'text.secondary',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {headerStatusText}
+          </Typography>
         ) : null}
         <Typography variant="caption" sx={{ ml: 'auto', opacity: 0.6, fontSize: '0.7rem' }}>
           {dataRef.current.formatTimestamp(message.timestamp)}
@@ -1074,28 +1128,19 @@ const MessageCardComponent = ({
       </Box>
 
       <Box sx={{ width: '100%' }}>
-        {/* «Думает» сверху — над инструментами. */}
-        {!isUser && inlineAwaitingTokens && !isReasoningStreaming ? (
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minHeight: '24px', mb: 1 }}>
-            <ThinkingShimmerText isDarkMode={isDarkMode} fontSize="0.875rem" fontWeight={500}>
-              {`думает...\u00A0${inlineAwaitingLabel}`}
-            </ThinkingShimmerText>
-          </Box>
-        ) : null}
-
         {!isUser &&
           message.documentSearch &&
           !chainSegments &&
-          !message.mcpToolCalls?.some((t) => t.tool === 'document_search') && (
+          !displayMcpToolCalls?.some((t) => t.tool === 'document_search') && (
           <DocumentSearchPanel trace={message.documentSearch} />
         )}
 
         {!isUser &&
           !chainSegments &&
-          message.mcpToolCalls &&
-          message.mcpToolCalls.length > 0 &&
+          displayMcpToolCalls &&
+          displayMcpToolCalls.length > 0 &&
           !message.multiLLMResponses?.length && (
-            <McpToolCallsPanel toolCalls={message.mcpToolCalls} nested />
+            <McpToolCallsPanel toolCalls={displayMcpToolCalls} nested />
           )}
 
         {showImageGenerationPlaceholder ? (
@@ -1782,6 +1827,7 @@ const MessageCard = React.memo(MessageCardComponent, (prev, next) =>
   prev.isLastChatMessage === next.isLastChatMessage &&
   prev.inlineAwaitingTokens === next.inlineAwaitingTokens &&
   prev.awaitingStartedAtMs === next.awaitingStartedAtMs &&
+  prev.liveMcpToolCalls === next.liveMcpToolCalls &&
   prev.interfaceSettings === next.interfaceSettings,
 );
 
@@ -2893,16 +2939,15 @@ export default function UnifiedChatPage({
     [state.currentChatId, getChatById, getProjectById],
   );
 
-  // Чипы у инпута только как fallback, пока пузырь ещё не получил running-карточки.
+  // Live-pill у инпута всегда, пока есть активные tools (как в Cursor).
   const mcpInputSuggestions = useMemo(() => {
     const slash =
       isCodingModeEnabled(state.currentChatId) && inputMessage.trimStart().startsWith('/') ? (
         <CodingSlashMenu value={inputMessage} onPick={handleCodingSlashPick} />
       ) : null;
-    const mcp =
-      !activeMcpTools.length || hasRunningMcpTools ? null : (
-        <McpLiveToolsIndicator tools={activeMcpTools} />
-      );
+    const mcp = activeMcpTools.length ? (
+      <McpLiveToolsIndicator tools={activeMcpTools} />
+    ) : null;
     if (!slash && !mcp) return null;
     return (
       <>
@@ -2910,7 +2955,7 @@ export default function UnifiedChatPage({
         {mcp}
       </>
     );
-  }, [activeMcpTools, hasRunningMcpTools, inputMessage, state.currentChatId, handleCodingSlashPick]);
+  }, [activeMcpTools, inputMessage, state.currentChatId, handleCodingSlashPick]);
 
   const enabledMcpServerIds = useMemo(
     () => activeMcpServers.map((s) => s.id),
@@ -3073,7 +3118,7 @@ export default function UnifiedChatPage({
     if (videoGenModeOn) return 'Опишите видео — текст сообщения станет промптом';
     if (imageGenModeOn) return 'Опишите изображение — текст сообщения станет промптом';
     if (chatAwaitingTokens) {
-      return chainThinkingName ? `${chainThinkingName} думает...` : 'astrachat думает...';
+      return chainThinkingName ? `${chainThinkingName} думает...` : 'astrastudio думает...';
     }
     return 'Чем я могу помочь вам сегодня?';
   }, [
@@ -5196,6 +5241,13 @@ export default function UnifiedChatPage({
           )
         }
         awaitingStartedAtMs={chatAwaitingStartedAtMs}
+        liveMcpToolCalls={
+          message.role === 'assistant' &&
+          (message.isStreaming || currentChatLoading) &&
+          activeMcpTools.length
+            ? activeMcpTools
+            : undefined
+        }
         interfaceSettings={interfaceSettings}
         username={user?.username}
         dataRef={messageCardDataRef}
@@ -5279,6 +5331,11 @@ export default function UnifiedChatPage({
               )
             }
             awaitingStartedAtMs={chatAwaitingStartedAtMs}
+            liveMcpToolCalls={
+              (pairedAssistant.isStreaming || currentChatLoading) && activeMcpTools.length
+                ? activeMcpTools
+                : undefined
+            }
             interfaceSettings={interfaceSettings}
             username={user?.username}
             dataRef={messageCardDataRef}

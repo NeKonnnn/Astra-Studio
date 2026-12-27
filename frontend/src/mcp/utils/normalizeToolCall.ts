@@ -58,6 +58,17 @@ export function normalizeMcpToolCallRecord(raw: Record<string, unknown>): McpToo
     activity_kind: optStr(raw.activity_kind ?? raw.activityKind),
     llm_iteration: optInt(raw.llm_iteration ?? raw.llmIteration),
     workspace: optStr(raw.workspace),
+    display_label: optStr(raw.display_label ?? raw.displayLabel),
+    display_labels: (() => {
+      const dl = raw.display_labels ?? raw.displayLabels;
+      if (!dl || typeof dl !== 'object') return undefined;
+      const row = dl as Record<string, unknown>;
+      return {
+        running: optStr(row.running),
+        completed: optStr(row.completed),
+        failed: optStr(row.failed),
+      };
+    })(),
   };
 }
 

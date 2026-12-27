@@ -1,24 +1,24 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
-  CircularProgress,
   Collapse,
   Link,
   Typography,
   keyframes,
 } from '@mui/material';
+import { useTheme } from '@mui/material/styles';
 import {
-  CheckCircle as CheckIcon,
+  Check as CheckIcon,
   ErrorOutline as ErrorIcon,
-  Build as WrenchIcon,
   ExpandMore as ExpandMoreIcon,
   ExpandLess as ExpandLessIcon,
-  AutoAwesome as SparklesIcon,
 } from '@mui/icons-material';
 import { formatGenerationDuration, useElapsedSeconds } from '../../hooks/useElapsedSeconds';
 import type { McpToolCallRecord, McpToolExecution } from '../types';
 import { downloadMcpFile } from '../api';
 import { buildMcpToolTree, mergeMcpToolCalls } from '../utils/mergeToolCalls';
+import { toolStatusLabel } from '../utils/toolLabels';
+import ThinkingShimmerText from '../../components/chat/ThinkingShimmerText';
 import { DocumentSearchPanel, type DocumentSearchTrace } from '../../components/DocumentSearchPanel';
 import { useCodingWorkspaceBrowser } from '../../contexts/CodingWorkspaceBrowserContext';
 import {
@@ -39,10 +39,82 @@ function formatDurationMs(durationMs: number): string {
 
 const RESULT_PREVIEW_LIMIT = 10000;
 
-const shimmerAnim = keyframes`
-  0% { background-position: 200% center; }
-  100% { background-position: -200% center; }
+const iconPulse = keyframes`
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
 `;
+
+function StatusMark({ running, failed }: { running: boolean; failed?: boolean }) {
+  if (failed && !running) {
+    return (
+      <Box
+        aria-hidden
+        sx={{
+          width: 14,
+          height: 14,
+          borderRadius: '50%',
+          flexShrink: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          bgcolor: 'error.main',
+          color: '#fff',
+        }}
+      >
+        <ErrorIcon sx={{ fontSize: 10 }} />
+      </Box>
+    );
+  }
+  if (running) {
+    return (
+      <Box
+        aria-hidden
+        sx={{
+          width: 14,
+          height: 14,
+          borderRadius: '50%',
+          flexShrink: 0,
+          boxSizing: 'border-box',
+          border: '2px solid',
+          borderColor: 'success.main',
+          animation: `${iconPulse} 1.4s ease-in-out infinite`,
+        }}
+      />
+    );
+  }
+  return (
+    <Box
+      aria-hidden
+      sx={{
+        width: 14,
+        height: 14,
+        borderRadius: '50%',
+        flexShrink: 0,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        bgcolor: 'success.main',
+        color: '#fff',
+      }}
+    >
+      <CheckIcon sx={{ fontSize: 10 }} />
+    </Box>
+  );
+}
+
+function toolCountPhrase(count: number, running: boolean): string {
+  const n = Math.abs(count) % 100;
+  const n1 = n % 10;
+  const word =
+    n > 10 && n < 20
+      ? 'инструментов'
+      : n1 === 1
+        ? 'инструмент'
+        : n1 >= 2 && n1 <= 4
+          ? 'инструмента'
+          : 'инструментов';
+  return running ? `Выполняется ${count} ${word}` : `Использовано ${count} ${word}`;
+}
 
 interface McpToolCallsPanelProps {
   toolCalls: McpToolCallRecord[];
@@ -74,30 +146,20 @@ function formatJsonBlock(value: unknown): string {
 }
 
 function toolDisplayName(execution: Execution): string {
-  if (
-    execution.tool === 'subagent' &&
-    typeof execution.arguments?.agent_name === 'string' &&
-    execution.arguments.agent_name.trim()
-  ) {
-    return execution.arguments.agent_name.trim();
-  }
-  if (execution.tool === 'skill') {
-    const skill = execution.arguments?.skill;
-    if (typeof skill === 'string' && skill.trim()) return `навык ${skill.trim()}`;
-    return 'навык';
-  }
-  if (execution.tool === 'document_search') {
-    return 'база знаний';
-  }
-  if (execution.tool === 'artifacts') {
-    return 'артефакты';
-  }
-  if (String(execution.tool || '').startsWith('plugin:')) {
-    const label = execution.arguments?.label;
-    if (typeof label === 'string' && label.trim()) return label.trim();
-    return execution.tool.replace(/^plugin:/, 'плагин ');
-  }
-  return execution.tool || execution.qualified_name || 'tool';
+  return toolStatusLabel(
+    {
+      tool: execution.tool,
+      qualified_name: execution.qualified_name,
+      arguments: execution.arguments,
+      display_labels: execution.display_labels,
+      display_label: execution.display_label,
+    },
+    execution.status === 'failed'
+      ? 'failed'
+      : execution.status === 'running'
+        ? 'running'
+        : 'completed',
+  );
 }
 
 function summarizeToolNames(executions: Execution[]): string {
@@ -200,10 +262,15 @@ function ArgsKeyValue({
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.35, px: 0.5 }}>
       {entries.map(([key, value]) => {
         const isPathKey = key === 'path' || key === 'file' || key === 'filename';
-        const text =
-          typeof value === 'object' && value !== null
-            ? JSON.stringify(value)
-            : String(value ?? '');
+        let text = '';
+        try {
+          text =
+            typeof value === 'object' && value !== null
+              ? JSON.stringify(value)
+              : String(value ?? '');
+        } catch {
+          text = String(value);
+        }
         const clickable = Boolean(onOpenPath && isPathKey && text.trim());
         return (
           <Box key={key} sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
@@ -272,39 +339,36 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
   );
 }
 
-function shimmerSx(enabled: boolean) {
-  if (!enabled) return {};
-  return {
-    backgroundImage:
-      'linear-gradient(90deg, rgba(158,158,158,0.55) 0%, rgba(245,245,245,0.95) 45%, rgba(158,158,158,0.55) 90%)',
-    backgroundSize: '200% auto',
-    backgroundClip: 'text',
-    WebkitBackgroundClip: 'text',
-    color: 'transparent',
-    animation: `${shimmerAnim} 2.2s linear infinite`,
-  };
-}
-
 function McpToolCallRow({
   execution,
   serverLabel,
-  defaultOpen,
   serverLabels,
 }: {
   execution: Execution;
   serverLabel: string;
-  defaultOpen: boolean;
   serverLabels?: Record<string, string>;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const [expandedResult, setExpandedResult] = useState(false);
-  const name = toolDisplayName(execution);
+  const theme = useTheme();
+  const isDarkMode = theme.palette.mode === 'dark';
   const isRunning =
     execution.status === 'running' ||
     Boolean(execution.children?.some((c) => c.status === 'running'));
   const isFailed = execution.status === 'failed';
   const isDone = execution.status === 'completed' || isFailed;
   const childExecutions = execution.children || [];
+  const userTouched = useRef(false);
+  const [open, setOpen] = useState(isFailed);
+  const [expandedResult, setExpandedResult] = useState(false);
+  const name = toolDisplayName(execution);
+
+  const toggle = () => {
+    userTouched.current = true;
+    setOpen((v) => !v);
+  };
+
+  useEffect(() => {
+    if (isFailed && !userTouched.current) setOpen(true);
+  }, [isFailed]);
 
   const argsObj =
     execution.arguments &&
@@ -351,83 +415,81 @@ function McpToolCallRow({
         ? formatDurationMs(execution.duration_ms)
         : null;
 
-  const titleNode = isRunning ? (
-    <>
-      Выполняется <Box component="strong" sx={{ fontWeight: 700 }}>{name}</Box>…
-    </>
-  ) : isFailed ? (
-    <>
-      Ошибка <Box component="strong" sx={{ fontWeight: 700 }}>{name}</Box>
-    </>
-  ) : (
-    <>
-      Результат <Box component="strong" sx={{ fontWeight: 700 }}>{name}</Box>
-    </>
-  );
+  const showServer =
+    Boolean(serverLabel) && serverLabel !== execution.server_id && serverLabel !== execution.tool;
 
   return (
-    <Box sx={{ width: '100%' }}>
+    <Box
+      data-testid="tool-plan-node"
+      data-status={isRunning ? 'running' : isFailed ? 'failed' : 'done'}
+      sx={{ width: '100%' }}
+    >
       <Box
         role="button"
         tabIndex={0}
-        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        aria-label={open ? 'Свернуть' : 'Развернуть'}
+        onClick={toggle}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            setOpen((v) => !v);
+            toggle();
           }
         }}
         sx={{
           display: 'flex',
           alignItems: 'center',
-          gap: 1,
+          gap: 0.75,
           width: 'fit-content',
           maxWidth: '100%',
           cursor: 'pointer',
           userSelect: 'none',
-          color: 'text.secondary',
-          py: 0.35,
+          color: isDone && !isRunning ? 'text.secondary' : 'text.primary',
+          py: 0.4,
           '&:hover': { color: 'text.primary' },
         }}
       >
+        <StatusMark running={isRunning} failed={isFailed} />
         {isRunning ? (
-          <CircularProgress size={14} sx={{ flexShrink: 0 }} />
-        ) : isFailed ? (
-          <ErrorIcon sx={{ fontSize: 16, color: 'error.main', flexShrink: 0 }} />
-        ) : isDone ? (
-          <CheckIcon sx={{ fontSize: 16, color: 'success.main', flexShrink: 0 }} />
+          <ThinkingShimmerText
+            isDarkMode={isDarkMode}
+            fontSize="0.84rem"
+            fontWeight={600}
+            sx={{ minWidth: 0, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}
+          >
+            {`${name}…`}
+          </ThinkingShimmerText>
         ) : (
-          <WrenchIcon sx={{ fontSize: 14, color: 'text.disabled', flexShrink: 0 }} />
+          <Typography
+            variant="body2"
+            sx={{
+              minWidth: 0,
+              fontSize: '0.84rem',
+              fontWeight: 600,
+              lineHeight: 1.35,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {name}
+          </Typography>
         )}
-
-        <Typography
-          variant="body2"
-          sx={{
-            flex: 1,
-            minWidth: 0,
-            fontSize: '0.84rem',
-            lineHeight: 1.35,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-            ...shimmerSx(isRunning),
-          }}
-        >
-          {titleNode}
-        </Typography>
-
         {durationLabel ? (
           <Typography
             variant="caption"
-            sx={{
-              color: 'text.disabled',
-              fontVariantNumeric: 'tabular-nums',
-              whiteSpace: 'nowrap',
-              flexShrink: 0,
-            }}
+            sx={{ flexShrink: 0, opacity: 0.65, fontVariantNumeric: 'tabular-nums' }}
           >
             {durationLabel}
           </Typography>
+        ) : null}
+        {showServer ? (
+          <Typography variant="caption" color="text.disabled" sx={{ flexShrink: 0 }}>
+            {serverLabel}
+          </Typography>
+        ) : null}
+        {isFailed ? (
+          <ErrorIcon sx={{ fontSize: 15, color: 'error.main', flexShrink: 0 }} />
         ) : null}
 
         {open ? (
@@ -546,21 +608,7 @@ function McpToolCallRow({
           {childExecutions.length > 0 ? (
             <Box>
               <SectionLabel>Вложено</SectionLabel>
-              <Box sx={{ pl: 0.5, display: 'flex', flexDirection: 'column', gap: 0.35 }}>
-                {childExecutions.map((child, idx) => (
-                  <McpToolCallRow
-                    key={child.call_id}
-                    execution={child}
-                    serverLabel={serverLabels?.[child.server_id] || child.server_id}
-                    serverLabels={serverLabels}
-                    defaultOpen={
-                      child.status === 'running' ||
-                      Boolean(child.children?.length) ||
-                      idx === childExecutions.length - 1
-                    }
-                  />
-                ))}
-              </Box>
+              <ToolPlanThread executions={childExecutions} serverLabels={serverLabels} />
             </Box>
           ) : null}
         </Box>
@@ -569,7 +617,6 @@ function McpToolCallRow({
   );
 }
 
-/** Панель MCP/native/subagent: компактные строки + группа Exploring/Explored. */
 function extractWorkspaceHint(ex: McpToolExecution): string | null {
   if (typeof ex.workspace === 'string' && ex.workspace.trim()) return ex.workspace.trim();
   if (ex.server_id === 'coding' && ex.tool === 'get_workspace') {
@@ -578,6 +625,113 @@ function extractWorkspaceHint(ex: McpToolExecution): string | null {
     if (first.startsWith('/') || /^[A-Za-z]:[\\/]/.test(first)) return first;
   }
   return null;
+}
+
+function executionIsLive(execution: Execution): boolean {
+  return execution.status === 'running' || Boolean(execution.children?.some((child) => executionIsLive(child)));
+}
+
+function executionIsFailed(execution: Execution): boolean {
+  return execution.status === 'failed' || Boolean(execution.children?.some((child) => executionIsFailed(child)));
+}
+
+/** Как группа инструментов в LibreChat: несколько вызовов живут списком и сворачиваются, когда все завершились. */
+function ToolPlanThread({
+  executions,
+  serverLabels,
+}: {
+  executions: Execution[];
+  serverLabels?: Record<string, string>;
+}) {
+  const theme = useTheme();
+  const isDarkMode = theme.palette.mode === 'dark';
+  const live = executions.some((execution) => executionIsLive(execution));
+  const failed = executions.some((execution) => executionIsFailed(execution));
+  const grouped = executions.length >= 2;
+  const userTouched = useRef(false);
+  const [open, setOpen] = useState(live || failed || !grouped);
+  const summary = summarizeToolNames(executions);
+  const title = toolCountPhrase(executions.length, live);
+
+  useEffect(() => {
+    if (!grouped || userTouched.current) return;
+    setOpen(live || failed);
+  }, [grouped, live, failed]);
+
+  const toggle = () => {
+    userTouched.current = true;
+    setOpen((value) => !value);
+  };
+
+  const rows = (
+    <Box sx={{ display: 'flex', flexDirection: 'column', pl: grouped ? 2 : 0 }}>
+      {executions.map((execution) => (
+        <McpToolCallRow
+          key={execution.call_id}
+          execution={execution}
+          serverLabel={serverLabels?.[execution.server_id] || execution.server_id}
+          serverLabels={serverLabels}
+        />
+      ))}
+    </Box>
+  );
+
+  if (!grouped) {
+    return (
+      <Box data-testid="tool-plan" aria-label={`План: ${summary}`} sx={{ my: 0.25 }}>
+        {rows}
+      </Box>
+    );
+  }
+
+  return (
+    <Box data-testid="tool-plan" aria-label={`План: ${summary}`} sx={{ my: 0.25 }}>
+      <Box
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        aria-label={title}
+        onClick={toggle}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            toggle();
+          }
+        }}
+        sx={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 0.75,
+          width: 'fit-content',
+          maxWidth: '100%',
+          py: 0.4,
+          cursor: 'pointer',
+          userSelect: 'none',
+          color: 'text.secondary',
+          '&:hover': { color: 'text.primary' },
+        }}
+      >
+        <StatusMark running={live} failed={failed} />
+        {live ? (
+          <ThinkingShimmerText isDarkMode={isDarkMode} fontSize="0.84rem" fontWeight={600}>
+            {title}
+          </ThinkingShimmerText>
+        ) : (
+          <Typography variant="body2" sx={{ fontSize: '0.84rem', fontWeight: 600, lineHeight: 1.35 }}>
+            {title}
+          </Typography>
+        )}
+        {open ? (
+          <ExpandLessIcon sx={{ fontSize: 16, flexShrink: 0, opacity: 0.7 }} />
+        ) : (
+          <ExpandMoreIcon sx={{ fontSize: 16, flexShrink: 0, opacity: 0.7 }} />
+        )}
+      </Box>
+      <Collapse in={open} timeout={220}>
+        {rows}
+      </Collapse>
+    </Box>
+  );
 }
 
 export default function McpToolCallsPanel({
@@ -589,9 +743,7 @@ export default function McpToolCallsPanel({
     () => (nested ? buildMcpToolTree(toolCalls) : mergeMcpToolCalls(toolCalls)),
     [toolCalls, nested],
   );
-  const [groupOpen, setGroupOpen] = useState(true);
 
-  // Запомнить workspace из get_workspace / событий coding — иначе Open file молча no-op.
   useEffect(() => {
     for (const ex of executions) {
       const hint = extractWorkspaceHint(ex);
@@ -604,115 +756,9 @@ export default function McpToolCallsPanel({
 
   if (!executions.length) return null;
 
-  const runningCount = executions.filter(
-    (x) => x.status === 'running' || x.children?.some((c) => c.status === 'running'),
-  ).length;
-  const hasPending = runningCount > 0;
-  const onlySubagents = executions.every((x) => x.tool === 'subagent');
-  const exploringLabel = onlySubagents
-    ? hasPending
-      ? 'Исследуем'
-      : 'Исследовано'
-    : hasPending
-      ? 'Выполняется'
-      : 'Выполнено';
-  const namesSummary = summarizeToolNames(executions);
-  const useGroupChrome = executions.length > 1;
-
-  const runningOnly = runningCount === 1;
-
-  const rows = (
-    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.35 }}>
-      {executions.map((execution, index) => (
-        <McpToolCallRow
-          key={execution.call_id}
-          execution={execution}
-          serverLabel={serverLabels?.[execution.server_id] || execution.server_id}
-          serverLabels={serverLabels}
-          // Батч pending: строки свёрнуты, видно группу «Выполняется a, b…».
-          // Одиночный running / последний одиночный — раскрыт.
-          defaultOpen={
-            execution.status === 'running' || Boolean(execution.children?.length)
-              ? !useGroupChrome || runningOnly || Boolean(execution.children?.length)
-              : !useGroupChrome && index === executions.length - 1
-          }
-        />
-      ))}
-    </Box>
-  );
-
-  if (!useGroupChrome) {
-    return <Box sx={{ mt: 1, mb: 0.5 }}>{rows}</Box>;
-  }
-
   return (
-    <Box sx={{ mt: 1, mb: 0.5, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
-      <Box
-        role="button"
-        tabIndex={0}
-        onClick={() => setGroupOpen((v) => !v)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            setGroupOpen((v) => !v);
-          }
-        }}
-        sx={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 1,
-          width: 'fit-content',
-          maxWidth: '100%',
-          cursor: 'pointer',
-          color: 'text.secondary',
-          '&:hover': { color: 'text.primary' },
-        }}
-      >
-        {hasPending ? (
-          <CircularProgress size={14} sx={{ flexShrink: 0 }} />
-        ) : (
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.35, flexShrink: 0 }}>
-            <CheckIcon sx={{ fontSize: 16, color: 'success.main' }} />
-            <SparklesIcon sx={{ fontSize: 14, opacity: 0.55 }} />
-          </Box>
-        )}
-        <Box sx={{ minWidth: 0 }}>
-          <Typography
-            variant="body2"
-            sx={{
-              fontSize: '0.84rem',
-              fontWeight: 600,
-              lineHeight: 1.3,
-              ...shimmerSx(hasPending),
-            }}
-          >
-            {exploringLabel}
-          </Typography>
-          <Typography
-            variant="caption"
-            color="text.disabled"
-            sx={{
-              display: 'block',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              maxWidth: { xs: 260, sm: 420 },
-            }}
-          >
-            {namesSummary}
-            {runningCount > 0 ? ` · активно ${runningCount}` : ''}
-          </Typography>
-        </Box>
-        {groupOpen ? (
-          <ExpandLessIcon sx={{ fontSize: 16, flexShrink: 0, opacity: 0.7 }} />
-        ) : (
-          <ExpandMoreIcon sx={{ fontSize: 16, flexShrink: 0, opacity: 0.7 }} />
-        )}
-      </Box>
-
-      <Collapse in={groupOpen} timeout={220}>
-        <Box sx={{ pl: { xs: 0.5, sm: 1.25 }, pt: 0.35 }}>{rows}</Box>
-      </Collapse>
+    <Box sx={{ mt: 1, mb: 0.5 }}>
+      <ToolPlanThread executions={executions} serverLabels={serverLabels} />
     </Box>
   );
 }

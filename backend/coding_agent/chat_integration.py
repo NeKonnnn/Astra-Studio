@@ -96,6 +96,16 @@ async def run_coding_for_chat(
         system_prompt=eff_system,
     )
     request_extra = thinking_request_extra(bool(enable_thinking))
+    coding_cfg = getattr(get_settings(), "coding_agent", None)
+    try:
+        llm_timeout = int(getattr(coding_cfg, "llm_timeout_sec", 900) or 900)
+    except (TypeError, ValueError):
+        llm_timeout = 900
+    # write_file с полным кодом на локальных малых моделях часто > LLM_SVC_TIMEOUT (300s).
+    request_extra = {
+        **(request_extra or {}),
+        "_http_timeout": max(300, llm_timeout),
+    }
     mcp_schemas: List[Dict[str, Any]] = []
     mcp_platform = None
     mcp_context = None

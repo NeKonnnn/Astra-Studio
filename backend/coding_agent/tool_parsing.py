@@ -43,7 +43,7 @@ _XML_PARAM_RE = re.compile(
     r'<parameter\s+name=["\'](\w+)["\']>([\s\S]*?)</parameter>',
     re.IGNORECASE,
 )
-# Qwen/Hermes: <function=write_file><parameter=path>...</parameter></function>
+# XML-формат function-call: <function=write_file><parameter=path>...</parameter></function>
 _FUNCTION_TAG_RE = re.compile(
     r"<function=([^>\s]+)>(.*?)</function>",
     re.DOTALL | re.IGNORECASE,

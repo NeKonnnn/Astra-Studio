@@ -51,7 +51,7 @@ export default function UpdatesSettings() {
 
   const loadCheck = useCallback(async () => {
     setError(null);
-    const res = await authFetch(getApiUrl('/api/admin/updates/check'));
+    const res = await authFetch(getApiUrl('/api/admin/updates/check?force=true'));
     if (!res.ok) {
       const detail = await res.text();
       throw new Error(detail || `HTTP ${res.status}`);

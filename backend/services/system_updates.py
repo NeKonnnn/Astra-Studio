@@ -29,6 +29,11 @@ _job: Dict[str, Any] = {
     "log_tail": "",
 }
 
+_remote_cache_lock: Optional[asyncio.Lock] = None
+_remote_cache: Optional[Dict[str, Any]] = None
+_remote_cache_at = 0.0
+_poll_task: Optional[asyncio.Task] = None
+
 
 def _env_bool(name: str, default: bool = False) -> bool:
     raw = os.getenv(name)
@@ -39,6 +44,62 @@ def _env_bool(name: str, default: bool = False) -> bool:
 
 def updates_enabled() -> bool:
     return _env_bool("ASTRA_UPDATES_ENABLED", False)
+
+
+def update_notify_enabled() -> bool:
+    """Фоновая проверка GitHub и уведомление UI. По умолчанию включена."""
+    return _env_bool("ASTRA_UPDATE_NOTIFY_ENABLED", True)
+
+
+def update_check_ttl_sec() -> float:
+    try:
+        return max(30.0, float(os.getenv("ASTRA_UPDATE_CHECK_TTL_SEC", "600")))
+    except ValueError:
+        return 600.0
+
+
+def update_check_interval_sec() -> float:
+    try:
+        return max(60.0, float(os.getenv("ASTRA_UPDATE_CHECK_INTERVAL_SEC", "900")))
+    except ValueError:
+        return 900.0
+
+
+def _cache_lock() -> asyncio.Lock:
+    global _remote_cache_lock
+    if _remote_cache_lock is None:
+        _remote_cache_lock = asyncio.Lock()
+    return _remote_cache_lock
+
+
+def reset_remote_version_cache() -> None:
+    """Сброс кэша проверки GitHub (тесты / ручной refresh)."""
+    global _remote_cache, _remote_cache_at, _remote_cache_lock
+    _remote_cache = None
+    _remote_cache_at = 0.0
+    _remote_cache_lock = None
+
+
+def _versions_differ(remote_version: Optional[str], local: str) -> bool:
+    return bool(
+        remote_version
+        and local
+        and remote_version != "unknown"
+        and local != "unknown"
+        and remote_version != local
+    )
+
+
+def _with_runtime_fields(payload: Dict[str, Any]) -> Dict[str, Any]:
+    data = dict(payload)
+    local = read_local_version()
+    data["local_version"] = local
+    data["update_available"] = _versions_differ(data.get("remote_version"), local)
+    data["enabled"] = updates_enabled()
+    data["can_apply"] = _can_apply()
+    data["image_tag"] = os.getenv("ASTRA_VERSION", "latest")
+    data["notify_enabled"] = update_notify_enabled()
+    return data
 
 
 def read_local_version() -> str:
@@ -110,7 +171,7 @@ def get_job_snapshot() -> Dict[str, Any]:
     return snap
 
 
-async def fetch_remote_version() -> Dict[str, Any]:
+async def _fetch_remote_version_uncached() -> Dict[str, Any]:
     repo = os.getenv("ASTRA_GITHUB_REPO", "NeKonnnn/Astra-Studio")
     ref = os.getenv("ASTRA_GITHUB_REF", "main")
     local = read_local_version()
@@ -155,22 +216,86 @@ async def fetch_remote_version() -> Dict[str, Any]:
         except Exception as exc:
             logger.warning("commits fetch failed: %s", exc)
 
-    update_available = bool(
-        remote_version and local and remote_version != "unknown" and remote_version != local
-    )
     return {
         "local_version": local,
         "remote_version": remote_version,
         "latest_release": latest_release,
         "commit_sha": commit_sha,
-        "update_available": update_available,
+        "update_available": _versions_differ(remote_version, local),
         "repo": repo,
         "ref": ref,
         "html_url": html_url,
         "image_tag": os.getenv("ASTRA_VERSION", "latest"),
         "enabled": updates_enabled(),
         "can_apply": _can_apply(),
+        "notify_enabled": update_notify_enabled(),
     }
+
+
+async def fetch_remote_version(*, force: bool = False) -> Dict[str, Any]:
+    """Сверка локальной VERSION с GitHub. Повторные вызовы берут кэш, пока не истёк TTL."""
+    global _remote_cache, _remote_cache_at
+
+    ttl = update_check_ttl_sec()
+    now = time.time()
+    if not force and _remote_cache is not None and (now - _remote_cache_at) < ttl:
+        return _with_runtime_fields(_remote_cache)
+
+    async with _cache_lock():
+        now = time.time()
+        if not force and _remote_cache is not None and (now - _remote_cache_at) < ttl:
+            return _with_runtime_fields(_remote_cache)
+        data = await _fetch_remote_version_uncached()
+        _remote_cache = dict(data)
+        _remote_cache_at = time.time()
+        return data
+
+
+async def _update_check_loop() -> None:
+    # Небольшая пауза после старта, чтобы не конкурировать с инициализацией сервисов.
+    await asyncio.sleep(15)
+    while True:
+        if update_notify_enabled():
+            try:
+                result = await fetch_remote_version(force=True)
+                if result.get("update_available"):
+                    logger.info(
+                        "Доступно обновление AstraStudio: local=%s remote=%s",
+                        result.get("local_version"),
+                        result.get("remote_version"),
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Фоновая проверка обновлений не удалась: %s", exc)
+        await asyncio.sleep(update_check_interval_sec())
+
+
+def start_update_check_loop() -> None:
+    global _poll_task
+    if not update_notify_enabled():
+        logger.info("Уведомления об обновлениях выключены (ASTRA_UPDATE_NOTIFY_ENABLED=false)")
+        return
+    if _poll_task is not None and not _poll_task.done():
+        return
+    _poll_task = asyncio.create_task(_update_check_loop(), name="astra-update-check")
+    logger.info(
+        "Запущена фоновая проверка обновлений GitHub (интервал %.0f с)",
+        update_check_interval_sec(),
+    )
+
+
+async def stop_update_check_loop() -> None:
+    global _poll_task
+    task = _poll_task
+    _poll_task = None
+    if task is None:
+        return
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
 
 
 def _can_apply() -> bool:

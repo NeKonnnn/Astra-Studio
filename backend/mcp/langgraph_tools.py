@@ -63,16 +63,23 @@ async def load_mcp_langgraph_tools(
         def _build_tool(tool_spec=spec):
 
             async def _arun(**kwargs):
+                import asyncio
+
+                from backend.mcp.tool_labels import attach_display_labels
+
                 started = time.perf_counter()
-                await _emit(
+                start_payload = attach_display_labels(
                     {
                         "type": "mcp_tool_start",
                         "server_id": tool_spec.server_id,
                         "tool": tool_spec.name,
                         "qualified_name": tool_spec.qualified_name,
                         "timestamp": time.time(),
+                        "arguments": kwargs if isinstance(kwargs, dict) else {},
                     }
                 )
+                await _emit(start_payload)
+                await asyncio.sleep(0)
                 try:
                     async with platform.request_sessions(
                         [tool_spec.server_id], mcp_ctx
@@ -123,6 +130,7 @@ async def load_mcp_langgraph_tools(
                     payload["has_audio"] = True
                 if has_resource:
                     payload["has_resource"] = True
+                attach_display_labels(payload, success=success)
                 await _emit(payload)
                 return result
 

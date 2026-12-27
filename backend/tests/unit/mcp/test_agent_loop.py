@@ -120,9 +120,22 @@ class TestEventEmitters:
             call_id="c", arguments={"x": 1}, result="full", document_search={"hits": 1},
         )
         plain, full = events.items
-        assert set(plain) == {"type", "server_id", "tool", "qualified_name", "call_id", "success", "duration_ms", "timestamp"}
+        assert {
+            "type",
+            "server_id",
+            "tool",
+            "qualified_name",
+            "call_id",
+            "success",
+            "duration_ms",
+            "timestamp",
+            "display_labels",
+            "display_label",
+        }.issubset(set(plain))
+        assert plain["display_labels"]["completed"]
         assert full["error"] == "boom" and full["has_image"] and full["has_audio"] and full["has_resource"]
         assert full["download_urls"] == [{"url": "u"}] and full["result"] == "full" and full["document_search"] == {"hits": 1}
+        assert full["display_label"] == full["display_labels"]["failed"]
 
 
 class TestFindTool:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from backend.auth.jwt_handler import get_current_user
 from backend.services import system_updates
@@ -16,10 +16,13 @@ router = APIRouter(prefix="/api/admin/updates", tags=["updates"])
 
 
 @router.get("/check")
-async def check_updates(current_user: Annotated[dict, Depends(get_current_user)]):
+async def check_updates(
+    current_user: Annotated[dict, Depends(get_current_user)],
+    force: bool = Query(False, description="Обойти кэш и заново спросить GitHub"),
+):
     _ = current_user
     try:
-        return await system_updates.fetch_remote_version()
+        return await system_updates.fetch_remote_version(force=force)
     except Exception as exc:
         logger.exception("update check failed")
         raise HTTPException(status_code=502, detail=f"Update check failed: {exc}") from exc

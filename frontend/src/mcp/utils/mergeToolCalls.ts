@@ -51,6 +51,8 @@ export function mergeMcpToolCalls(records: McpToolCallRecord[]): McpToolExecutio
           arguments: record.arguments ?? prev.arguments,
           started_at: record.timestamp ?? prev.started_at,
           workspace: record.workspace ?? prev.workspace,
+          display_labels: record.display_labels ?? prev.display_labels,
+          display_label: record.display_label ?? prev.display_label,
           ...pickScope(prev, record),
         };
         return;
@@ -74,6 +76,8 @@ export function mergeMcpToolCalls(records: McpToolCallRecord[]): McpToolExecutio
         parent_call_id: record.parent_call_id,
         depth: record.depth,
         activity_kind: record.activity_kind,
+        display_labels: record.display_labels,
+        display_label: record.display_label,
       });
       return;
     }
@@ -106,6 +110,8 @@ export function mergeMcpToolCalls(records: McpToolCallRecord[]): McpToolExecutio
       ended_at: record.timestamp ?? base.ended_at,
       document_search: record.document_search ?? base.document_search,
       workspace: record.workspace ?? base.workspace,
+      display_labels: record.display_labels ?? base.display_labels,
+      display_label: record.display_label ?? base.display_label,
       ...pickScope(base, record),
     };
 

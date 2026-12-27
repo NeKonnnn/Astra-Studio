@@ -292,6 +292,7 @@ jest.mock('../../contexts/CodingWorkspaceBrowserContext', () => ({
     workspacePath: null,
     selectedPath: null,
     pendingChanges: [],
+    liveProgress: null,
     bashApprovals: [],
     openBrowser: () => undefined,
     closeBrowser: () => undefined,

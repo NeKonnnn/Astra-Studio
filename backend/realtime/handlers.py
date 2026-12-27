@@ -482,6 +482,45 @@ def _stream_ids_payload(payload: Optional[dict] = None) -> dict:
         out["request_id"] = rid
     return out
 
+
+async def _emit_chat_mcp_event(sio, sid: str, packed: dict, *, ack_timeout: float = 0.4) -> None:
+    """Отдать tool-событие в пузырь.
+
+    Start ждёт ack клиента: обработчик там сначала рисует шаг «выполняется»,
+    и только потом сервер вызывает инструмент. Иначе start и end уходят
+    пачкой, и в UI шаг появляется уже с «Готово».
+    """
+    event_type = str((packed or {}).get("type") or "")
+    if event_type != "mcp_tool_start":
+        await sio.emit("chat_mcp_event", packed, room=sid)
+        return
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future = loop.create_future()
+
+    def _ack(*_args):
+        def _done() -> None:
+            if not fut.done():
+                fut.set_result(True)
+
+        try:
+            loop.call_soon_threadsafe(_done)
+        except RuntimeError:
+            if not fut.done():
+                fut.set_result(True)
+
+    try:
+        await sio.emit("chat_mcp_event", packed, room=sid, callback=_ack)
+    except Exception:
+        logger.warning("mcp start: ack не поддержан, шаг уйдёт без подтверждения UI")
+        await sio.emit("chat_mcp_event", packed, room=sid)
+        await asyncio.sleep(0.05)
+        return
+    try:
+        await asyncio.wait_for(fut, ack_timeout)
+    except asyncio.TimeoutError:
+        pass
+    await asyncio.sleep(0)
+
 def _begin_generation(sid: str) -> int:
     """Начать новую генерацию на этом сокете и запомнить её номер в контексте."""
     seq = _generation_seq.get(sid, 0) + 1
@@ -770,6 +809,100 @@ def _with_generation_duration(
     out = dict(meta or {})
     out["generation_duration_sec"] = _generation_duration_sec(started_at)
     return out
+
+
+_PENDING_CHANGE_CAP = 200_000
+
+
+def _cap_pending_text(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    text = str(value)
+    if len(text) > _PENDING_CHANGE_CAP:
+        return text[:_PENDING_CHANGE_CAP]
+    return text
+
+
+def stopped_activity_snapshot(
+    mcp_tool_events: Optional[list],
+    coding_tool_events: Optional[list],
+) -> Tuple[list, list]:
+    """Инструменты и staged-правки, которые уже случились к моменту Stop.
+
+    Незакрытый start дописывается как неуспешный end, чтобы после F5 шаг
+    не висел «выполняется». Последняя правка каждого файла — в pending.
+    """
+    rows: list = []
+    for source in (mcp_tool_events or [], coding_tool_events or []):
+        for event in source:
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") not in ("mcp_tool_start", "mcp_tool_end"):
+                continue
+            rows.append(dict(event))
+
+    ended_ids = set()
+    ended_tools: list = []
+    for event in rows:
+        if event.get("type") != "mcp_tool_end":
+            continue
+        call_id = event.get("call_id")
+        if call_id:
+            ended_ids.add(call_id)
+        else:
+            ended_tools.append(str(event.get("tool") or ""))
+
+    closed = list(rows)
+    now = time.time()
+    for event in rows:
+        if event.get("type") != "mcp_tool_start":
+            continue
+        call_id = event.get("call_id")
+        if call_id and call_id in ended_ids:
+            continue
+        if not call_id:
+            tool = str(event.get("tool") or "")
+            if tool in ended_tools:
+                ended_tools.remove(tool)
+                continue
+        closed.append(
+            {
+                "type": "mcp_tool_end",
+                "server_id": event.get("server_id") or "coding",
+                "tool": event.get("tool") or "",
+                "qualified_name": event.get("qualified_name") or event.get("tool") or "",
+                "call_id": call_id,
+                "arguments": event.get("arguments"),
+                "workspace": event.get("workspace"),
+                "success": False,
+                "error": "остановлено пользователем",
+                "timestamp": now,
+            }
+        )
+
+    pending_by_path: Dict[str, Dict[str, Any]] = {}
+    for event in coding_tool_events or []:
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        if kind == "file_change" and not event.get("staged"):
+            continue
+        if kind not in ("pending_change", "file_change"):
+            continue
+        path = str(event.get("path") or "").strip()
+        if not path:
+            continue
+        action = str(event.get("action") or event.get("tool") or "write")
+        pending_by_path[path] = {
+            "workspace": str(event.get("workspace") or ""),
+            "path": path,
+            "action": action,
+            "content": _cap_pending_text(event.get("content")),
+            "old_content": _cap_pending_text(event.get("old_content")),
+            "diff": _cap_pending_text(event.get("diff")),
+            "timestamp": event.get("timestamp") or now,
+        }
+    return closed, list(pending_by_path.values())
 
 
 def _run_sync_preserving_cef_audit(factory):
@@ -1205,10 +1338,13 @@ def register_handlers(sio):
                 payload["conversation_id"] = data.get("conversation_id")
                 try:
                     from backend.coding_agent.bash_approval import get_bash_approval_broker
+                    from backend.coding_agent.run_cancel import cancel_chat as cancel_coding_run
 
-                    get_bash_approval_broker().cancel_chat(str(data.get("conversation_id")))
+                    cid = str(data.get("conversation_id"))
+                    get_bash_approval_broker().cancel_chat(cid)
+                    cancel_coding_run(cid)
                 except Exception:
-                    logger.debug("stop_generation: bash approval cancel failed", exc_info=True)
+                    logger.debug("stop_generation: coding cancel failed", exc_info=True)
             if data.get("request_id"):
                 payload["request_id"] = data.get("request_id")
                 _finish_active_generation(data.get("request_id"), sid=sid)
@@ -2448,7 +2584,7 @@ async def _handle_multi_llm(
                         event = dict(payload)
                         event["model"] = model_name
                         _model_events.append(event)
-                        await sio.emit("chat_mcp_event", _stream_ids_payload(event), room=sid)
+                        await _emit_chat_mcp_event(sio, sid, _stream_ids_payload(event))
 
                     _ml_loop = asyncio.get_running_loop()
 
@@ -3035,8 +3171,14 @@ async def _handle_direct(
         if _scope_agent_name and not event.get("agent_name"):
             event["agent_name"] = _scope_agent_name
         mcp_tool_events.append(event)
+        packed = _stream_ids_payload(event)
         # Tools всегда в UI (даже при suppress content у промежуточных шагов цепочки).
-        await sio.emit("chat_mcp_event", _stream_ids_payload(event), room=sid)
+        # Start ждёт ack: клиент рисует шаг до call_tool.
+        await _emit_chat_mcp_event(sio, sid, packed)
+        _update_active_generation(
+            packed.get("request_id") or _stream_request_id.get(),
+            mcp_event=packed,
+        )
 
     if document_search_trace and (
         (document_search_trace.get("hits") or [])
@@ -3639,7 +3781,12 @@ async def _handle_direct(
                 # В MCP-панель только реальные tool start/end.
                 # Иначе agent_step/content_delta становятся фейковыми «Выполняется tool… Input {}».
                 if event_type in ("mcp_tool_start", "mcp_tool_end"):
-                    await sio.emit("chat_mcp_event", _stream_ids_payload(event), room=sid)
+                    packed = _stream_ids_payload(event)
+                    await _emit_chat_mcp_event(sio, sid, packed)
+                    _update_active_generation(
+                        packed.get("request_id") or _stream_request_id.get(),
+                        mcp_event=packed,
+                    )
                 if not suppress_ui_stream:
                     await sio.emit(
                         "chat_coding_event", _stream_ids_payload(event), room=sid
@@ -3724,6 +3871,20 @@ async def _handle_direct(
                     return True
                 visible_acc = f"{stream_prefix}{acc}" if stream_prefix else acc
                 return sync_stream_cb(chunk, visible_acc, stream_role)
+
+            # Сразу «думает» в UI, пока non-stream FC-раунд готовит tool_calls.
+            if not suppress_ui_stream:
+                await sio.emit(
+                    "chat_thinking",
+                    _stream_ids_payload(
+                        {
+                            "chunk": "",
+                            "accumulated": "",
+                            "message": "Подготовка инструментов…",
+                        }
+                    ),
+                    room=sid,
+                )
 
             with activity_scope(
                 agent_id=_scope_agent_id,
@@ -4035,12 +4196,28 @@ async def _handle_direct(
     if mcp_tool_events and isinstance(response, str):
         response = carry_subagent_artifacts(response, mcp_tool_events)
     if _generation_stopped(sid):
-        # Ответ уже получен (не потоковый режим) — сохраняем его, как partial в потоковой ветке.
+        # Ответ уже получен — сохраняем его вместе с уже вызванными инструментами
+        # и staged-правками. Иначе после F5 остаётся только «остановлено пользователем».
         partial = response if isinstance(response, str) and response.strip() else ""
-        if partial and save_response:
+        tool_rows, pending_changes = stopped_activity_snapshot(
+            mcp_tool_events, coding_tool_events
+        )
+        if not partial and (tool_rows or pending_changes):
+            partial = "Coding agent: остановлено пользователем."
+        stop_payload: Dict[str, Any] = {"message": "Генерация остановлена"}
+        if tool_rows:
+            stop_payload["mcp_tool_calls"] = tool_rows
+        if pending_changes:
+            stop_payload["coding_pending_changes"] = pending_changes
+        if save_response and (partial or tool_rows or pending_changes):
             try:
-                vis = f"{stream_prefix}{partial}" if stream_prefix else partial
-                meta = _with_generation_duration({"stopped": True}, generation_started_at)
+                vis = f"{stream_prefix}{partial}" if stream_prefix and partial else partial
+                meta: Dict[str, Any] = {"stopped": True}
+                if tool_rows:
+                    meta["mcp_tool_calls"] = tool_rows
+                if pending_changes:
+                    meta["coding_pending_changes"] = pending_changes
+                meta = _with_generation_duration(meta, generation_started_at)
                 await save_assistant_response(
                     vis,
                     meta,
@@ -4051,7 +4228,7 @@ async def _handle_direct(
                 )
             except Exception as e:
                 logger.warning("Не удалось сохранить ответ после stop: %s", e)
-        await sio.emit("generation_stopped", _stream_ids_payload({"message": "Генерация остановлена"}), room=sid)
+        await sio.emit("generation_stopped", _stream_ids_payload(stop_payload), room=sid)
         return None
     visible_out = complete_response if complete_response is not None else (
         f"{stream_prefix}{response}" if stream_prefix else response

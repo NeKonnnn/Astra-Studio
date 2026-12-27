@@ -134,6 +134,24 @@ export function mapServerConversationToChat(conversation: any): Chat {
               : undefined;
 
         const mcpToolCalls = normalizeMcpToolCallList(metadata?.mcp_tool_calls);
+        const rawPending = metadata?.coding_pending_changes ?? metadata?.codingPendingChanges;
+        const codingPendingChanges = Array.isArray(rawPending)
+          ? rawPending
+              .filter((item: unknown) => item && typeof item === 'object')
+              .map((item: Record<string, unknown>) => ({
+                workspace: String(item.workspace || ''),
+                path: String(item.path || '').trim(),
+                action: String(item.action || 'write'),
+                content: item.content == null ? null : String(item.content),
+                oldContent:
+                  item.old_content == null && item.oldContent == null
+                    ? null
+                    : String(item.old_content ?? item.oldContent),
+                diff: item.diff == null ? null : String(item.diff),
+                timestamp: typeof item.timestamp === 'number' ? item.timestamp : undefined,
+              }))
+              .filter((item: { path: string }) => item.path)
+          : [];
         const rawMultiResponses = Array.isArray(metadata?.multi_llm_responses)
           ? metadata.multi_llm_responses
           : Array.isArray(metadata?.multiLLMResponses)
@@ -214,6 +232,7 @@ export function mapServerConversationToChat(conversation: any): Chat {
                 ? { currentResponseIndex: rawAltResponses.length - 1 }
                 : {}),
           ...(mcpToolCalls.length ? { mcpToolCalls } : {}),
+          ...(codingPendingChanges.length ? { codingPendingChanges } : {}),
           ...(multiLLMResponsesWithDuration.length
             ? { multiLLMResponses: multiLLMResponsesWithDuration }
             : {}),

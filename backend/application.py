@@ -252,6 +252,12 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(_restore_saved_model_after_startup())
     except Exception:
         logger.exception("Не удалось запланировать восстановление модели")
+    try:
+        from backend.services.system_updates import start_update_check_loop
+
+        start_update_check_loop()
+    except Exception:
+        logger.exception("Не удалось запустить фоновую проверку обновлений")
 
     logger.info("Приложение запущено")
     log_cef_event("SYS001")
@@ -260,6 +266,12 @@ async def lifespan(app: FastAPI):
 
     log_cef_event("SYS002")
     logger.info("Остановка приложения...")
+    try:
+        from backend.services.system_updates import stop_update_check_loop
+
+        await stop_update_check_loop()
+    except Exception:
+        logger.exception("Остановка фоновой проверки обновлений")
     try:
         from backend.mcp.platform import get_mcp_platform
 

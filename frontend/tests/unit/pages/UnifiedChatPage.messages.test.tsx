@@ -31,7 +31,7 @@ describe('UnifiedChatPage: отрисовка сообщений', () => {
     expect(within(u).getByText('Вы')).toBeInTheDocument();
     expect(within(u).getByText('привет')).toBeInTheDocument();
     expect(within(u).getByTestId('user-avatar')).toHaveTextContent('ivan');
-    expect(within(a).getByText('AstraChat')).toBeInTheDocument();
+    expect(within(a).getByText('AstraStudio')).toBeInTheDocument();
     expect(within(a).getByText('здравствуйте')).toBeInTheDocument();
     expect(within(u).getByText(/^\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}$/)).toBeInTheDocument();
     // индексы навигации
@@ -76,8 +76,8 @@ describe('UnifiedChatPage: отрисовка сообщений', () => {
     const { container } = renderPage();
     const [a1, a2] = cards(container);
     expect(within(a1).getByText('Текущий')).toBeInTheDocument();
-    // имя последнего шага есть и в подписи карточки (span), и в заголовке шага цепочки (p)
-    expect(within(a2).getByText('Последний', { selector: 'span' })).toBeInTheDocument();
+    // имя последнего шага в одной подписи с «думает» и в заголовке шага цепочки
+    expect(within(a2).getByText(/Последний/, { selector: 'span' })).toHaveTextContent(/думает/);
   });
 
   it('user_no_border/assistant_no_border и left_align_messages меняют оформление пузыря', () => {
@@ -146,12 +146,11 @@ describe('UnifiedChatPage: индикатор «думает» и плейсхо
     renderPage();
     const shimmer = screen
       .getAllByTestId('shimmer')
-      .find((n) => (n.textContent || '').startsWith('думает...'));
-    expect(shimmer?.textContent).toBe('думает... 1:05');
-    expect(screen.getByTestId('input-bar')).toHaveAttribute('data-placeholder', 'astrachat думает...');
-    expect(screen.getByTestId('input-bar')).toHaveAttribute('data-input-disabled', 'true');
-    expect(screen.getByTestId('input-bar')).toHaveAttribute('data-send-disabled', 'true');
-    expect(screen.getByText('AstraChat', { selector: 'span' })).toBeInTheDocument();
+      .find((n) => (n.textContent || '').includes('думает'));
+    expect(shimmer?.textContent).toBe('AstraStudio\u00A0\u00A0думает\u00A01:05');
+    expect(screen.getByTestId('input-bar')).toHaveAttribute('data-placeholder', 'astrastudio думает...');
+    // Во время «думает» можно печатать / ставить в очередь — инпут не блокируем.
+    expect(shimmer?.textContent).toContain('AstraStudio');
   });
 
   it('индикатор берёт время старта у последнего ассистента-плейсхолдера и имя агента цепочки', () => {
@@ -170,7 +169,7 @@ describe('UnifiedChatPage: индикатор «думает» и плейсхо
     ];
     renderPage();
     // карточка плейсхолдера с цепочкой остаётся в списке, плюс индикатор «думает» над полем ввода
-    expect(screen.getAllByText('Аналитик', { selector: 'span' }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/Аналитик/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByTestId('input-bar')).toHaveAttribute('data-placeholder', 'Аналитик думает...');
   });
 
@@ -180,8 +179,8 @@ describe('UnifiedChatPage: индикатор «думает» и плейсхо
     renderPage();
     const shimmer = screen
       .getAllByTestId('shimmer')
-      .find((n) => (n.textContent || '').startsWith('думает...'));
-    expect(shimmer?.textContent).toBe('думает... 0:00');
+      .find((n) => (n.textContent || '').includes('думает'));
+    expect(shimmer?.textContent).toBe('AstraStudio\u00A0\u00A0думает\u00A00:00');
   });
 
   it('генерация изображения: индикатор «думает» скрыт, плейсхолдер говорит о генерации', () => {
@@ -193,7 +192,7 @@ describe('UnifiedChatPage: индикатор «думает» и плейсхо
     renderPage();
     expect(screen.getByTestId('input-bar')).toHaveAttribute('data-placeholder', 'Генерация изображения…');
     expect(screen.getByTestId('img-gen')).toBeInTheDocument();
-    expect(screen.queryByText(/думает\.\.\./)).toBeNull();
+    expect(screen.queryByText(/^думает/)).toBeNull();
   });
 
   it('когда ответ уже содержит текст или рассуждение, индикатор не показывается', () => {
@@ -258,7 +257,7 @@ describe('UnifiedChatPage: индикатор «думает» и плейсхо
     ];
     renderPage();
     // инструмент завершён, ответа ещё нет -> «думает»
-    expect(screen.getByTestId('input-bar')).toHaveAttribute('data-placeholder', 'astrachat думает...');
+    expect(screen.getByTestId('input-bar')).toHaveAttribute('data-placeholder', 'astrastudio думает...');
   });
 
   it('без соединения плейсхолдер сообщает об отсутствии связи или подключении', () => {
@@ -510,17 +509,11 @@ describe('UnifiedChatPage: вложения, документы, MCP внутр�
     expect(hx.socket.sendMessage).toHaveBeenCalledWith('prompt-from-renderer', 'c1');
   });
 
-  it('onSendMessage не отправляет, если нет соединения или идёт другая генерация', () => {
+  it('onSendMessage не отправляет без соединения и без token', () => {
     localStorage.setItem('last_selected_model_path', 'prov/model-a');
     hx.socket.isConnected = false;
+    hx.auth = { ...hx.auth, token: null };
     hx.messages = [msg({ id: 'a1', content: 'ответ' })];
-    const { unmount } = renderPage();
-    fireEvent.click(screen.getByTestId('renderer-send-a1'));
-    expect(hx.socket.sendMessage).not.toHaveBeenCalled();
-    unmount();
-
-    hx.socket.isConnected = true;
-    hx.state.loadingChatIds = ['c1'];
     renderPage();
     fireEvent.click(screen.getByTestId('renderer-send-a1'));
     expect(hx.socket.sendMessage).not.toHaveBeenCalled();

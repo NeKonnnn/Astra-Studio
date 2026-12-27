@@ -1,7 +1,8 @@
-"""Multi-round function-calling loop for coding agent."""
+"""Многораундовый function-calling loop coding-агента."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -12,12 +13,31 @@ from backend.coding_agent.loop_guard import LoopGuardState
 from backend.coding_agent.plan_flow import PLAN_MODE_DIRECTIVE, build_active_plan_note
 from backend.coding_agent.tool_parsing import extract_tool_calls_from_content
 from backend.coding_agent.bash_approval import get_bash_approval_broker
+from backend.coding_agent.context_compact import compact_tool_history
+from backend.coding_agent.run_cancel import begin_run, end_run, is_cancelled
+from backend.coding_agent.tool_executor import ToolRoundState, execute_tool_round
+from backend.coding_agent.tool_registry import coding_tool_schemas
+from backend.coding_agent.turn_policy import (
+    FILE_MUTATION_CLAIM_RE as _FILE_MUTATION_CLAIM_RE,
+    append_nudge,
+    duplicate_write_nudge,
+    last_user_message as _last_user_message,
+    message_wants_coding_agent,
+    mkdir_nudge,
+    multi_file_continue_nudge,
+    mutation_note_from_raw as _mutation_note_from_raw,
+    orient_nudge,
+    user_corpus as _user_corpus,
+    wants_delete as _wants_delete,
+    wants_edit as _wants_edit,
+    wants_multi_file_project as _wants_multi_file_project,
+    wants_write as _wants_write,
+)
 from backend.coding_agent.tools import (
     CODING_SYSTEM_HINT,
     FileOverlay,
     execute_coding_tool,
     format_tool_result_for_llm,
-    openai_tool_schemas,
 )
 from backend.llm_providers import get_registry
 from backend.mcp.resolvers import build_chat_messages
@@ -46,42 +66,23 @@ async def _emit(
     callback: Optional[CodingEventCallback],
     payload: Dict[str, Any],
 ) -> None:
-    if callback:
-        await callback(payload)
+    if not callback:
+        return
+    import asyncio
 
+    from backend.mcp.tool_labels import attach_display_labels
 
-async def _await_bash_approval_if_needed(
-    *,
-    tool_name: str,
-    arguments: Dict[str, Any],
-    workspace: str,
-    chat_id: Optional[str],
-    broker,
-    event_callback: Optional[CodingEventCallback],
-) -> Optional[Dict[str, Any]]:
-    """
-    If HITL is active for bash, wait for user decision.
-    Returns an error tool result dict on deny/timeout, else None (proceed).
-    """
-    if tool_name != "bash" or broker is None:
-        return None
-    command = str((arguments or {}).get("command") or "").strip()
-    if not command:
-        return None
-    decision = await broker.request(
-        command=command,
-        workspace=workspace,
-        chat_id=chat_id,
-        emit=event_callback,
-    )
-    if decision == "deny":
-        return {
-            "ok": False,
-            "error": "User denied bash command",
-            "output": "ERROR: User denied bash command",
-            "denied": True,
-        }
-    return None
+    event = dict(payload or {})
+    et = str(event.get("type") or "")
+    if et in ("mcp_tool_start", "mcp_tool_end"):
+        attach_display_labels(
+            event,
+            success=event.get("success") if et == "mcp_tool_end" else None,
+        )
+    await callback(event)
+    # Дать сокету отправить start до долгого bash/MCP.
+    if et == "mcp_tool_start":
+        await asyncio.sleep(0)
 
 
 _FILE_CHANGE_CONTENT_LIMIT = 200_000
@@ -214,85 +215,141 @@ _EDIT_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 
-_FILE_MUTATION_CLAIM_RE = re.compile(
-    r"(?:файл[аы]?\s+(?:измен[её]н|записан|создан|удал[её]н|обновл[её]н)|"
-    r"создал[аи]?\s+(?:файл|проект|структур)|"
-    r"проект\s+(?:готов|создан)|"
-    r"файл[ыа]?\s+создан|"
-    r"file\s+(?:has been )?(?:changed|updated|saved|created|deleted|written))",
-    re.IGNORECASE,
-)
-
 _JSON_FILES_RE = re.compile(
     r"\{[\s\S]*?\"files\"\s*:\s*\[[\s\S]*?\][\s\S]*?\}",
     re.IGNORECASE,
 )
 
-_WRITE_INTENT_RE = re.compile(
-    # «напишем/сделаем/проект/файлики» — частые формулировки без точного «напиши файл X»
-    r"(созда[йеёт]|создай|создать|сохрани|запиши|напиш|написать|write|save|create|build|"
-    r"сдела[йеём]|проект|файлик|разбивк|сгенер|игру|игра\b|"
-    r"реализ|implement|начинай|по\s+план|пиши\s+код|код\s+в\s+файл|в\s+файлах|"
-    r"сделай сайт|сделай лендинг|создай файл|index\.html|\.py\b|\.html\b|\.js\b|\.ts\b)",
+_TRANSIENT_CONNECT_RE = re.compile(
+    r"(disconnected without sending a response|connection (?:reset|refused|aborted)|"
+    r"all connection attempts failed|connect(?:ion)? ?error|"
+    r"server disconnected|temporarily unavailable|service unavailable|503|502)",
     re.IGNORECASE,
 )
-
-# Проект / несколько файлов — нельзя останавливаться после первого write_file.
-_MULTI_FILE_INTENT_RE = re.compile(
-    r"(проект|разбивк|файлик|нескольк|модул|пакет|package|структур|по\s+файлам|"
-    r"multi[- ]?file|игр[ауеы]|snake|змейк|app/|src/|компонент|main\.py|game\.py)",
-    re.IGNORECASE,
-)
-_MKDIR_BASH_RE = re.compile(r"\bmkdir\b", re.IGNORECASE)
+_READ_TIMEOUT_RE = re.compile(r"read.?timed? ?out|ReadTimeout", re.IGNORECASE)
 
 
-def _user_corpus(messages: List[Dict[str, Any]], *, max_msgs: int = 10) -> str:
-    """Последние user-реплики (без служебных nudge) — follow-up «начинай» видит исходный промпт."""
-    chunks: List[str] = []
-    for msg in messages:
-        if msg.get("role") != "user":
-            continue
-        c = str(msg.get("content") or "").strip()
-        if not c or c.startswith("[Coding agent]"):
-            continue
-        chunks.append(c)
-    return "\n".join(chunks[-max_msgs:])
+def _is_read_timeout_error(exc: BaseException) -> bool:
+    name = type(exc).__name__.lower()
+    if "readtimeout" in name or name == "timeout":
+        return True
+    return bool(_READ_TIMEOUT_RE.search(str(exc or "")) or _READ_TIMEOUT_RE.search(name))
 
 
-def _wants_multi_file_project(text: str) -> bool:
-    return bool(_MULTI_FILE_INTENT_RE.search(text or ""))
+def _is_retryable_llm_connect_error(exc: BaseException) -> bool:
+    """Retry только на обрыв/коннект. ReadTimeout НЕ ретраим — LLM ещё может генерировать ответ."""
+    if _is_read_timeout_error(exc):
+        return False
+    msg = str(exc or "")
+    if _TRANSIENT_CONNECT_RE.search(msg):
+        return True
+    name = type(exc).__name__.lower()
+    return any(tok in name for tok in ("connect", "remoteprotocol", "remote"))
 
-_WRITE_TOOLS = frozenset({"write_file", "edit_file", "apply_patch"})
-_DELETE_TOOLS = frozenset({"delete_file"})
+
+def _is_transient_llm_error(exc: BaseException) -> bool:
+    return _is_read_timeout_error(exc) or _is_retryable_llm_connect_error(exc)
 
 
-def _mutation_note_from_raw(tool_name: str, raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Краткое описание файловой мутации для логов/итога раунда."""
-    if not raw or not raw.get("ok"):
-        return None
-    paths: List[str] = []
-    if isinstance(raw.get("paths"), list):
-        paths = [str(p) for p in raw["paths"] if p]
-    elif raw.get("path"):
-        paths = [str(raw["path"])]
-    elif isinstance(raw.get("staged_files"), list):
-        paths = [
-            str(item.get("path"))
-            for item in raw["staged_files"]
-            if isinstance(item, dict) and item.get("path")
-        ]
-    if not paths and tool_name not in _WRITE_TOOLS and tool_name not in _DELETE_TOOLS:
-        return None
-    return {
-        "tool": tool_name,
-        "paths": paths,
-        "action": raw.get("action") or tool_name,
-        "created": bool(raw.get("created")),
-        "changed": bool(raw.get("changed")) if "changed" in raw else True,
-        "staged": bool(raw.get("staged")),
-        "lines_added": raw.get("lines_added"),
-        "lines_removed": raw.get("lines_removed"),
-    }
+def _llm_wait_status_message(
+    *,
+    iteration: int,
+    wants_write: bool,
+    wants_delete: bool,
+    write_tools_executed: int,
+    delete_tools_executed: int,
+    multi_file_project: bool,
+) -> str:
+    """Человекочитаемый статус ожидания LLM (для UI heartbeat)."""
+    round_n = iteration + 1
+    if wants_delete and delete_tools_executed == 0:
+        return f"Ждём ответ модели… раунд {round_n} (удаление файла)"
+    if wants_write and write_tools_executed == 0:
+        if multi_file_project:
+            return (
+                f"Ждём ответ модели… раунд {round_n} "
+                "(после обзора — ожидаем write_file с кодом)"
+            )
+        return f"Ждём ответ модели… раунд {round_n} (ожидаем write_file / edit_file)"
+    if wants_write and write_tools_executed > 0:
+        return (
+            f"Ждём ответ модели… раунд {round_n} "
+            f"(уже записано файлов: {write_tools_executed}, продолжаем)"
+        )
+    return f"Ждём ответ модели… раунд {round_n}"
+
+
+async def _await_chat_completion_with_heartbeat(
+    *,
+    chat_task: "asyncio.Task[Any]",
+    cancel_event: asyncio.Event,
+    event_callback: Optional[CodingEventCallback],
+    status_message: str,
+    round_num: int,
+    heartbeat_sec: float = 8.0,
+) -> Any:
+    """Ждать LLM; периодически слать llm_wait, чтобы UI не выглядел «зависшим»."""
+    cancel_waiter = asyncio.create_task(cancel_event.wait())
+    started = time.time()
+    beat = 0
+    try:
+        while True:
+            done, _pending = await asyncio.wait(
+                {chat_task, cancel_waiter},
+                timeout=max(2.0, float(heartbeat_sec)),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                beat += 1
+                elapsed = int(time.time() - started)
+                await _emit(
+                    event_callback,
+                    {
+                        "type": "llm_wait",
+                        "round": round_num,
+                        "elapsed_sec": elapsed,
+                        "heartbeat": beat,
+                        "message": status_message,
+                        "timestamp": time.time(),
+                    },
+                )
+                continue
+            for task in _pending:
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+            if cancel_waiter in done and is_cancelled(cancel_event):
+                if not chat_task.done():
+                    chat_task.cancel()
+                    try:
+                        await chat_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                return None
+            return chat_task.result()
+    finally:
+        if not cancel_waiter.done():
+            cancel_waiter.cancel()
+            try:
+                await cancel_waiter
+            except (asyncio.CancelledError, Exception):
+                pass
+
+
+def _friendly_fc_error(exc: BaseException) -> str:
+    if _is_read_timeout_error(exc):
+        return (
+            "Coding agent: LLM не успел ответить вовремя (длинная генерация write_file). "
+            "Повторите запрос — timeout для coding увеличен; не перезапускайте llm-service во время ответа."
+        )
+    if _is_retryable_llm_connect_error(exc):
+        return (
+            "Coding agent: LLM временно недоступен (обрыв соединения или рестарт сервиса). "
+            "Дождитесь загрузки модели и повторите запрос."
+        )
+    return f"Coding agent error: {exc}"
 
 
 def _log_coding_run_summary(
@@ -377,51 +434,6 @@ def _extract_tool_calls_from_content(content: str) -> List[Any]:
         except (json.JSONDecodeError, TypeError, ValueError):
             continue
     return out
-
-
-def _last_user_message(messages: List[Dict[str, Any]]) -> str:
-    for msg in reversed(messages):
-        if str(msg.get("role") or "") == "user":
-            return str(msg.get("content") or "")
-    return ""
-
-
-def _wants_delete(messages: List[Dict[str, Any]], *, plan_mode: bool) -> bool:
-    if plan_mode:
-        return False
-    return bool(_DELETE_INTENT_RE.search(_last_user_message(messages)))
-
-
-def message_wants_coding_agent(text: str, *, plan_mode: bool = False) -> bool:
-    """Запрос на создание/изменение/удаление файла — нужен coding agent, а не обычный чат."""
-    if plan_mode:
-        return False
-    t = (text or "").strip()
-    if not t:
-        return False
-    if _DELETE_INTENT_RE.search(t):
-        return True
-    if _EDIT_INTENT_RE.search(t):
-        return True
-    return bool(_WRITE_INTENT_RE.search(t))
-
-
-def _wants_edit(messages: List[Dict[str, Any]], *, plan_mode: bool) -> bool:
-    if plan_mode:
-        return False
-    text = _last_user_message(messages)
-    if _wants_delete(messages, plan_mode=False):
-        return False
-    return bool(_EDIT_INTENT_RE.search(text))
-
-
-def _wants_write(messages: List[Dict[str, Any]], *, plan_mode: bool) -> bool:
-    if plan_mode:
-        return False
-    if _wants_delete(messages, plan_mode=False):
-        return False
-    text = _user_corpus(messages) or _last_user_message(messages)
-    return bool(_WRITE_INTENT_RE.search(text))
 
 
 def _parse_simple_delete_request(user_text: str) -> Optional[str]:
@@ -961,6 +973,9 @@ class CodingAgentLoop:
         mcp_platform: Any = None,
         mcp_context: Any = None,
         mcp_name_map: Optional[Dict[str, Any]] = None,
+        overlay: Optional[FileOverlay] = None,
+        cancel_event: Optional[asyncio.Event] = None,
+        delegate_depth: int = 0,
     ) -> CodingLoopResult:
         cfg_rounds, max_tool_calls = _coding_limits()
         if max_rounds is not None:
@@ -982,18 +997,15 @@ class CodingAgentLoop:
                 plan_mode=plan_mode,
             )
 
-        tools = openai_tool_schemas()
-        if extra_tools:
-            tools = list(tools) + list(extra_tools)
+        tools = coding_tool_schemas(extra_tools=extra_tools)
         mcp_names = set((mcp_name_map or {}).keys())
         working = list(messages)
-        tool_calls_executed = 0
-        write_tools_executed = 0
-        delete_tools_executed = 0
         multi_write_nudges = 0
-        mutation_notes: List[Dict[str, Any]] = []
+        orient_rounds_without_write = 0
         active_plan = (approved_plan or "").strip() or None
-        overlay: FileOverlay = {}
+        owned_overlay = overlay is None
+        if overlay is None:
+            overlay = {}
         # Cursor-like: в BUILD любые write/edit/delete всегда staging → Accept/Reject.
         # Plan mode остаётся read-only (без staging/мутаций).
         # review_mode из UI больше не отключает staging (флаг оставлен для логов/совместимости).
@@ -1018,6 +1030,33 @@ class CodingAgentLoop:
         simple_single_write = (
             _parse_simple_write_request(user_text) is not None and not multi_file_project
         )
+        owned_cancel = cancel_event is None
+        if cancel_event is None:
+            cancel_event = await begin_run(chat_id)
+        round_state = ToolRoundState(
+            workspace=workspace,
+            plan_mode=plan_mode,
+            review_mode=effective_review,
+            wants_write=wants_write or wants_edit,
+            wants_delete=wants_delete,
+            multi_file_project=multi_file_project,
+            chat_id=chat_id,
+            bash_broker=bash_broker,
+            mcp_names=mcp_names,
+            mcp_platform=mcp_platform,
+            mcp_context=mcp_context,
+            mcp_name_map=mcp_name_map,
+            overlay=overlay,
+            event_callback=event_callback,
+            cancel_event=cancel_event,
+            active_plan=active_plan,
+            model_path=model_path,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            request_extra=req_extra,
+            require_bash_approval=require_bash_approval,
+            delegate_depth=int(delegate_depth or 0),
+        )
         log.info(
             "Coding agent: start fc provider=%s model_path=%s model_id=%s workspace=%s plan_mode=%s review_mode=%s wants_write=%s wants_edit=%s wants_delete=%s multi_file=%s max_rounds=%s max_tool_calls=%s",
             provider_id,
@@ -1033,6 +1072,77 @@ class CodingAgentLoop:
             max_rounds,
             max_tool_calls,
         )
+
+        try:
+            return await self._run_fc_loop(
+                working=working,
+                provider=provider,
+                provider_id=provider_id,
+                model_id=model_id,
+                tools=tools,
+                workspace=workspace,
+                plan_mode=plan_mode,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                req_extra=req_extra,
+                event_callback=event_callback,
+                max_rounds=max_rounds,
+                max_tool_calls=max_tool_calls,
+                wants_write=wants_write,
+                wants_delete=wants_delete,
+                wants_edit=wants_edit,
+                wants_mutate=wants_mutate,
+                multi_file_project=multi_file_project,
+                simple_single_write=simple_single_write,
+                effective_review=effective_review,
+                guard=guard,
+                round_state=round_state,
+                multi_write_nudges=multi_write_nudges,
+                orient_rounds_without_write=orient_rounds_without_write,
+                cancel_event=cancel_event,
+            )
+        finally:
+            if owned_cancel:
+                await end_run(chat_id, cancel_event)
+            _ = owned_overlay  # overlay shared with parent when provided
+
+    async def _run_fc_loop(
+        self,
+        *,
+        working: List[Dict[str, Any]],
+        provider: Any,
+        provider_id: str,
+        model_id: str,
+        tools: List[Dict[str, Any]],
+        workspace: str,
+        plan_mode: bool,
+        temperature: float,
+        max_tokens: int,
+        req_extra: Dict[str, Any],
+        event_callback: Optional[CodingEventCallback],
+        max_rounds: int,
+        max_tool_calls: int,
+        wants_write: bool,
+        wants_delete: bool,
+        wants_edit: bool,
+        wants_mutate: bool,
+        multi_file_project: bool,
+        simple_single_write: bool,
+        effective_review: bool,
+        guard: LoopGuardState,
+        round_state: ToolRoundState,
+        multi_write_nudges: int,
+        orient_rounds_without_write: int,
+        cancel_event: asyncio.Event,
+    ) -> CodingLoopResult:
+        overlay = round_state.overlay
+        active_plan = round_state.active_plan
+        tool_calls_executed = round_state.tool_calls_executed
+        write_tools_executed = round_state.write_tools_executed
+        delete_tools_executed = round_state.delete_tools_executed
+        mutation_notes = round_state.mutation_notes
+        written_paths = round_state.written_paths
+        duplicate_write_hits = round_state.duplicate_write_hits
 
         if wants_edit and not plan_mode:
             direct = await _execute_direct_edit_fallback(
@@ -1089,11 +1199,41 @@ class CodingAgentLoop:
                 working.insert(0, {"role": "system", "content": fc_hint})
 
         for iteration in range(max_rounds):
+            if is_cancelled(cancel_event):
+                return CodingLoopResult(
+                    content="Coding agent: остановлено пользователем.",
+                    tool_calls_executed=tool_calls_executed,
+                    iterations=iteration,
+                    mode="coding_cancelled",
+                    workspace=workspace,
+                    plan_mode=plan_mode,
+                    active_plan=active_plan,
+                )
+            wait_msg = _llm_wait_status_message(
+                iteration=iteration,
+                wants_write=wants_write or wants_edit,
+                wants_delete=wants_delete,
+                write_tools_executed=write_tools_executed,
+                delete_tools_executed=delete_tools_executed,
+                multi_file_project=multi_file_project,
+            )
             await _emit(
                 event_callback,
                 {
                     "type": "agent_step",
                     "round": iteration + 1,
+                    "message": wait_msg,
+                    "timestamp": time.time(),
+                },
+            )
+            await _emit(
+                event_callback,
+                {
+                    "type": "llm_wait",
+                    "round": iteration + 1,
+                    "elapsed_sec": 0,
+                    "heartbeat": 0,
+                    "message": wait_msg,
                     "timestamp": time.time(),
                 },
             )
@@ -1112,15 +1252,80 @@ class CodingAgentLoop:
                     )
                 )
                 tools_payload = None if guard.force_answer else tools
-                result = await provider.chat_completion(
-                    working,
-                    model_id,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    tools=tools_payload,
-                    tool_choice="required" if force_tools and tools_payload else None,
-                    request_extra=req_extra,
-                )
+                result = None
+                last_fc_exc: Optional[BaseException] = None
+                for fc_attempt in range(3):
+                    if is_cancelled(cancel_event):
+                        return CodingLoopResult(
+                            content="Coding agent: остановлено пользователем.",
+                            tool_calls_executed=tool_calls_executed,
+                            iterations=iteration + 1,
+                            mode="coding_cancelled",
+                            workspace=workspace,
+                            plan_mode=plan_mode,
+                            active_plan=active_plan,
+                        )
+                    try:
+                        chat_task = asyncio.create_task(
+                            provider.chat_completion(
+                                working,
+                                model_id,
+                                temperature=temperature,
+                                max_tokens=max_tokens,
+                                tools=tools_payload,
+                                tool_choice="required" if force_tools and tools_payload else None,
+                                request_extra=req_extra,
+                            )
+                        )
+                        result = await _await_chat_completion_with_heartbeat(
+                            chat_task=chat_task,
+                            cancel_event=cancel_event,
+                            event_callback=event_callback,
+                            status_message=wait_msg,
+                            round_num=iteration + 1,
+                        )
+                        if result is None and is_cancelled(cancel_event):
+                            return CodingLoopResult(
+                                content="Coding agent: остановлено пользователем.",
+                                tool_calls_executed=tool_calls_executed,
+                                iterations=iteration + 1,
+                                mode="coding_cancelled",
+                                workspace=workspace,
+                                plan_mode=plan_mode,
+                                active_plan=active_plan,
+                            )
+                        last_fc_exc = None
+                        break
+                    except Exception as fc_exc:
+                        last_fc_exc = fc_exc
+                        # ReadTimeout не ретраим: llama ещё догенерирует ответ, повтор
+                        # бросает успешный write_file в «никуда» (ответ приходит после обрыва).
+                        if fc_attempt < 2 and _is_retryable_llm_connect_error(fc_exc):
+                            delay = 1.5 * (fc_attempt + 1)
+                            log.warning(
+                                "Coding agent: connect LLM error on iteration %s attempt %s/%s: %s; retry in %.1fs",
+                                iteration + 1,
+                                fc_attempt + 1,
+                                3,
+                                fc_exc or type(fc_exc).__name__,
+                                delay,
+                            )
+                            try:
+                                await asyncio.wait_for(cancel_event.wait(), timeout=delay)
+                                return CodingLoopResult(
+                                    content="Coding agent: остановлено пользователем.",
+                                    tool_calls_executed=tool_calls_executed,
+                                    iterations=iteration + 1,
+                                    mode="coding_cancelled",
+                                    workspace=workspace,
+                                    plan_mode=plan_mode,
+                                    active_plan=active_plan,
+                                )
+                            except asyncio.TimeoutError:
+                                continue
+                        raise
+                if result is None:
+                    raise last_fc_exc or RuntimeError("chat_completion returned no result")
                 tool_calls = list(result.tool_calls or [])
                 if not tool_calls and result.content:
                     tool_calls = extract_tool_calls_from_content(result.content, skip_fenced=False)
@@ -1145,6 +1350,19 @@ class CodingAgentLoop:
                     iteration + 1,
                     tool_calls_count,
                     len(result.content or "") if hasattr(result, "content") else -1,
+                )
+                await _emit(
+                    event_callback,
+                    {
+                        "type": "llm_wait_done",
+                        "round": iteration + 1,
+                        "message": (
+                            f"Модель ответила — выполняем tools ({tool_calls_count})…"
+                            if tool_calls_count
+                            else "Модель ответила"
+                        ),
+                        "timestamp": time.time(),
+                    },
                 )
             except Exception as exc:
                 log.warning("Coding FC failed: %s", exc)
@@ -1220,7 +1438,7 @@ class CodingAgentLoop:
                     if scaffold:
                         return scaffold
                 return CodingLoopResult(
-                    content=f"Coding agent error: {exc}",
+                    content=_friendly_fc_error(exc),
                     tool_calls_executed=tool_calls_executed,
                     iterations=iteration + 1,
                     mode="coding_fc_error",
@@ -1432,24 +1650,11 @@ class CodingAgentLoop:
                         write_tools_executed,
                         iteration + 1,
                     )
-                    working.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                "[Coding agent] User asked for a multi-file project. "
-                                f"Only {write_tools_executed} write_file/edit so far — that is not enough. "
-                                "Do NOT only describe the folder tree in chat. "
-                                "Do NOT call mkdir again if the folder already exists. "
-                                "Continue NOW: call write_file for EACH source file with FULL code "
-                                "(e.g. snake_game/main.py, snake_game/game.py, …). "
-                                "When every file is written, stop tools and list the created paths."
-                            ),
-                        }
-                    )
+                    append_nudge(working, multi_file_continue_nudge(write_tools_executed))
                     continue
                 nudge = guard.intent_nudge_message(result.content or "")
                 if nudge and iteration < max_rounds - 1:
-                    working.append({"role": "user", "content": f"[Coding agent] {nudge}"})
+                    append_nudge(working, nudge)
                     continue
                 mode = "coding_write_ok" if write_tools_executed else "coding_native_tools"
                 _log_coding_run_summary(
@@ -1496,212 +1701,104 @@ class CodingAgentLoop:
                 ],
             }
             working.append(assistant_msg)
-            mkdir_without_write = False
+            round_result = await execute_tool_round(
+                tool_calls,
+                state=round_state,
+                max_tool_calls=max_tool_calls,
+            )
+            working.extend(round_result.tool_messages)
+            tool_calls_executed = round_state.tool_calls_executed
+            write_tools_executed = round_state.write_tools_executed
+            delete_tools_executed = round_state.delete_tools_executed
+            mutation_notes = round_state.mutation_notes
+            written_paths = round_state.written_paths
+            duplicate_write_hits = round_state.duplicate_write_hits
+            active_plan = round_state.active_plan or active_plan
+            mkdir_without_write = round_result.mkdir_without_write
+            round_only_orient = round_result.round_only_orient
+            round_duplicate_write = round_result.round_duplicate_write
 
-            for tc in tool_calls:
-                if tool_calls_executed >= max_tool_calls:
-                    working.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tc.id,
-                            "name": tc.name,
-                            "content": "ERROR: max_tool_calls reached",
-                        }
-                    )
-                    continue
-
-                started = time.perf_counter()
-                await _emit(
-                    event_callback,
-                    {
-                        "type": "mcp_tool_start",
-                        "server_id": "coding",
-                        "tool": tc.name,
-                        "qualified_name": f"coding:{tc.name}",
-                        "call_id": getattr(tc, "id", None) or f"coding-{tool_calls_executed}-{tc.name}",
-                        "timestamp": time.time(),
-                        "workspace": workspace,
-                        "arguments": tc.arguments if isinstance(tc.arguments, dict) else {},
-                    },
-                )
-                if wants_delete and tc.name in _WRITE_TOOLS:
-                    content = (
-                        "ERROR: user asked to DELETE a file. "
-                        "Use delete_file instead of write_file/edit_file/apply_patch."
-                    )
-                    success = False
-                    preview = content
-                    raw = {"ok": False}
-                elif wants_write and tc.name in _DELETE_TOOLS:
-                    content = "ERROR: user asked to CREATE/EDIT a file. Use write_file instead of delete_file."
-                    success = False
-                    preview = content
-                    raw = {"ok": False}
-                else:
-                    raw: Dict[str, Any] = {"ok": False}
-                    try:
-                        args = tc.arguments if isinstance(tc.arguments, dict) else {}
-                        if tc.name in mcp_names:
-                            from backend.coding_agent.mcp_bridge import execute_mcp_tool_for_coding
-
-                            raw = await execute_mcp_tool_for_coding(
-                                platform=mcp_platform,
-                                mcp_context=mcp_context,
-                                name_map=mcp_name_map or {},
-                                tool_name=tc.name,
-                                arguments=args,
-                            )
-                        else:
-                            denied = await _await_bash_approval_if_needed(
-                                tool_name=tc.name,
-                                arguments=args,
-                                workspace=workspace,
-                                chat_id=chat_id,
-                                broker=bash_broker,
-                                event_callback=event_callback,
-                            )
-                            raw = denied or await execute_coding_tool(
-                                tc.name,
-                                args,
-                                workspace=workspace,
-                                plan_mode=plan_mode,
-                                review_mode=effective_review,
-                                overlay=overlay if effective_review else None,
-                            )
-                        content = format_tool_result_for_llm(raw)
-                        success = bool(raw.get("ok"))
-                        preview = content[:800] if content else None
-                        if (
-                            success
-                            and tc.name == "bash"
-                            and isinstance(tc.arguments, dict)
-                            and _MKDIR_BASH_RE.search(str(tc.arguments.get("command") or ""))
-                        ):
-                            mkdir_without_write = True
-                            content = (
-                                f"{content}\n"
-                                "NOTE: folder ready (or already existed). Do NOT mkdir again. "
-                                "Next: write_file for each source file with FULL code "
-                                "(e.g. snake_game/main.py)."
-                            )
-                            preview = content[:800]
-                    except Exception as exc:
-                        content = f"ERROR: {exc}"
-                        success = False
-                        preview = content
-                        raw = {"ok": False, "error": content}
-                duration_ms = int((time.perf_counter() - started) * 1000)
-                note = _mutation_note_from_raw(tc.name, raw if success else None)
-                if note:
-                    mutation_notes.append(note)
-                arg_path = (
-                    (tc.arguments or {}).get("path")
-                    if isinstance(tc.arguments, dict)
-                    else None
-                )
+            cfg = get_settings()
+            coding_cfg = getattr(cfg, "coding_agent", None)
+            ctx_max = int(getattr(coding_cfg, "context_max_chars", 120_000) or 120_000)
+            working, compacted = compact_tool_history(working, max_chars=ctx_max)
+            if compacted:
                 log.info(
-                    "Coding agent: tool done name=%s ok=%s duration_ms=%s path=%s created=%s changed=%s staged=%s +%s/-%s",
-                    tc.name,
-                    success,
-                    duration_ms,
-                    (note or {}).get("paths") or arg_path,
-                    (note or {}).get("created"),
-                    (note or {}).get("changed"),
-                    (note or {}).get("staged"),
-                    (note or {}).get("lines_added"),
-                    (note or {}).get("lines_removed"),
+                    "Coding agent: compacted tool history after iteration %s",
+                    iteration + 1,
                 )
+
+            if round_result.cancelled or is_cancelled(cancel_event):
+                _log_coding_run_summary(
+                    workspace=workspace,
+                    mode="coding_cancelled",
+                    iterations=iteration + 1,
+                    tool_calls_executed=tool_calls_executed,
+                    write_tools_executed=write_tools_executed,
+                    delete_tools_executed=delete_tools_executed,
+                    mutation_notes=mutation_notes,
+                    review_mode=effective_review,
+                )
+                return CodingLoopResult(
+                    content="Coding agent: остановлено пользователем.",
+                    tool_calls_executed=tool_calls_executed,
+                    iterations=iteration + 1,
+                    mode="coding_cancelled",
+                    workspace=workspace,
+                    plan_mode=plan_mode,
+                    active_plan=active_plan,
+                )
+
+            if round_result.ask_user:
+                ask_payload = round_result.ask_user
                 await _emit(
                     event_callback,
-                    {
-                        "type": "mcp_tool_end",
-                        "server_id": "coding",
-                        "tool": tc.name,
-                        "qualified_name": f"coding:{tc.name}",
-                        "call_id": getattr(tc, "id", None) or f"coding-{tool_calls_executed}-{tc.name}",
-                        "success": success,
-                        "duration_ms": duration_ms,
-                        "timestamp": time.time(),
-                        "workspace": workspace,
-                        "error": None if success else content,
-                        "result_preview": preview if success else None,
-                        "result": content if success else None,
-                        "arguments": tc.arguments if isinstance(tc.arguments, dict) else {},
-                        "mutation": note,
-                    },
+                    {"type": "ask_user", **ask_payload, "timestamp": time.time()},
                 )
-                if success:
-                    await _emit_pending_from_raw(event_callback, raw, workspace=workspace)
-                    if tc.name in _WRITE_TOOLS or tc.name in _DELETE_TOOLS:
-                        # Если модель не вернула content в raw (редко) — подставим из arguments.
-                        if (
-                            isinstance(raw, dict)
-                            and tc.name == "write_file"
-                            and raw.get("content") is None
-                            and isinstance(tc.arguments, dict)
-                            and tc.arguments.get("content") is not None
-                        ):
-                            raw = {
-                                **raw,
-                                "content": tc.arguments.get("content"),
-                                "path": raw.get("path")
-                                or tc.arguments.get("path"),
-                            }
-                        await _emit_file_change_from_raw(
-                            event_callback,
-                            raw,
-                            workspace=workspace,
-                            tool=tc.name,
-                        )
-                tool_calls_executed += 1
-                if success and tc.name in _WRITE_TOOLS:
-                    write_tools_executed += 1
-                if success and tc.name in _DELETE_TOOLS:
-                    delete_tools_executed += 1
-                working.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "name": tc.name,
-                        "content": content,
-                    }
+                return CodingLoopResult(
+                    content=str(ask_payload.get("question") or "Выберите вариант:"),
+                    tool_calls_executed=tool_calls_executed,
+                    iterations=iteration + 1,
+                    mode="coding_ask_user",
+                    workspace=workspace,
+                    plan_mode=plan_mode,
+                    pending_ask_user=ask_payload,
+                    active_plan=active_plan,
                 )
-
-                if success and raw.get("plan_update"):
-                    active_plan = str((raw.get("plan_update") or {}).get("plan") or "") or active_plan
-                    await _emit(
-                        event_callback,
-                        {"type": "plan_update", "plan": active_plan, "timestamp": time.time()},
-                    )
-
-                if success and raw.get("await_user") and raw.get("ask_user"):
-                    ask_payload = dict(raw["ask_user"])
-                    await _emit(
-                        event_callback,
-                        {"type": "ask_user", **ask_payload, "timestamp": time.time()},
-                    )
-                    return CodingLoopResult(
-                        content=str(ask_payload.get("question") or "Выберите вариант:"),
-                        tool_calls_executed=tool_calls_executed,
-                        iterations=iteration + 1,
-                        mode="coding_ask_user",
-                        workspace=workspace,
-                        plan_mode=plan_mode,
-                        pending_ask_user=ask_payload,
-                        active_plan=active_plan,
-                    )
 
             if mkdir_without_write and write_tools_executed == 0 and (wants_write or multi_file_project):
-                working.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "[Coding agent] Folder step is done. Do NOT call mkdir again. "
-                            "Your next tools MUST be write_file calls with FULL code for each "
-                            "planned file (paths under the project folder)."
-                        ),
-                    }
+                append_nudge(working, mkdir_nudge())
+            elif (
+                round_only_orient
+                and write_tools_executed == 0
+                and (wants_write or multi_file_project)
+                and not plan_mode
+            ):
+                orient_rounds_without_write += 1
+                if orient_rounds_without_write >= 1 and multi_write_nudges < 4:
+                    multi_write_nudges += 1
+                    log.info(
+                        "Coding agent: orient-only nudge %s after %s orient round(s) (iteration %s)",
+                        multi_write_nudges,
+                        orient_rounds_without_write,
+                        iteration + 1,
+                    )
+                    append_nudge(working, orient_nudge())
+            elif (
+                (wants_write or multi_file_project)
+                and round_duplicate_write
+                and multi_write_nudges < 5
+                and not plan_mode
+            ):
+                multi_write_nudges += 1
+                log.info(
+                    "Coding agent: duplicate-write nudge %s hits=%s paths=%s (iteration %s)",
+                    multi_write_nudges,
+                    duplicate_write_hits,
+                    sorted(written_paths),
+                    iteration + 1,
                 )
+                append_nudge(working, duplicate_write_nudge(written_paths))
 
             sig = "|".join(
                 sorted(
@@ -1722,25 +1819,17 @@ class CodingAgentLoop:
                     },
                 )
                 if wants_write and write_tools_executed == 0:
-                    working.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                "[Coding agent] No files written yet. Continue with write_file "
-                                "for each source file (full code in content)."
-                            ),
-                        }
+                    append_nudge(
+                        working,
+                        "No files written yet. Continue with write_file "
+                        "for each source file (full code in content).",
                     )
                 else:
                     guard.force_answer = True
-                    working.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                "[Coding agent] Repeated tool calls without progress. "
-                                "STOP using tools and give your best final answer from gathered info."
-                            ),
-                        }
+                    append_nudge(
+                        working,
+                        "Repeated tool calls without progress. "
+                        "STOP using tools and give your best final answer from gathered info.",
                     )
                 continue
 
@@ -1769,7 +1858,7 @@ class CodingAgentLoop:
                     active_plan=active_plan,
                 )
             # Ранний выход только для простых «создай один файл».
-            # Для проектов/нескольких файлов продолжаем цикл — иначе остаётся пустой __init__.py.
+            # Для проектов/нескольких файлов продолжаем цикл, пока не будут записаны остальные файлы.
             if wants_write and write_tools_executed > 0 and simple_single_write and not multi_file_project:
                 log.info(
                     "Coding agent: simple write complete after iteration %s, skipping follow-up LLM",
@@ -1849,7 +1938,18 @@ def build_coding_system_prompt(
             "(not flushed to disk until Accept); prefer write_file/edit_file/apply_patch/delete_file "
             "over bash redirects."
         )
-    parts = [CODING_SYSTEM_HINT.strip(), mode_line, f"Active workspace: `{workspace}`"]
+    parts = [
+        CODING_SYSTEM_HINT.strip(),
+        mode_line,
+        f"Active workspace: `{workspace}`",
+        (
+            "You already know the workspace path above. Skip get_workspace. "
+            "If the folder is non-empty: ls/glob/read_file first, then edit existing files. "
+            "If creating new paths: write_file immediately with full contents (never rewrite the same path twice)."
+            if not plan_mode
+            else "You already know the workspace path above. Skip get_workspace unless unsure."
+        ),
+    ]
     if plan_mode:
         parts.insert(0, PLAN_MODE_DIRECTIVE.strip())
     elif approved_plan and approved_plan.strip():

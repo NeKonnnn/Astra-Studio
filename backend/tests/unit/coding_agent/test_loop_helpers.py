@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from backend.coding_agent.loop import (
     _execute_direct_write_fallback,
     _execute_json_files_scaffold,
+    _llm_wait_status_message,
     _log_coding_run_summary,
     _mutation_note_from_raw,
     _parse_files_json_payload,
@@ -136,3 +137,16 @@ def test_json_files_scaffold(tmp_path: Path):
     assert result.tool_calls_executed == 2
     assert (tmp_path / "app" / "main.py").read_text(encoding="utf-8") == "print(42)\n"
     assert (tmp_path / "README.md").exists()
+
+
+def test_llm_wait_status_mentions_write_file_after_orient():
+    msg = _llm_wait_status_message(
+        iteration=1,
+        wants_write=True,
+        wants_delete=False,
+        write_tools_executed=0,
+        delete_tools_executed=0,
+        multi_file_project=True,
+    )
+    assert "write_file" in msg
+    assert "раунд 2" in msg

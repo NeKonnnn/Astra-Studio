@@ -69,6 +69,15 @@ async def _run_prompt_json_fc(**kwargs: Any) -> AgentLoopResult:
     return await run_prompt_json_fc(**filtered)
 
 
+async def _flush_ui() -> None:
+    """Отдать управление event loop, чтобы sio.emit ушёл до долгого call_tool."""
+    import asyncio
+
+    # Двойной yield: сначала отдать emit в очередь, затем дать ASGI flush.
+    await asyncio.sleep(0)
+    await asyncio.sleep(0.05)
+
+
 async def emit_mcp_tool_start(
     callback: Optional[McpEventCallback],
     *,
@@ -81,6 +90,7 @@ async def emit_mcp_tool_start(
     if not callback:
         return
     from backend.mcp.activity_scope import merge_scope_into_payload
+    from backend.mcp.tool_labels import attach_display_labels
 
     payload: Dict[str, Any] = {
         "type": "mcp_tool_start",
@@ -102,7 +112,9 @@ async def emit_mcp_tool_start(
             payload["activity_kind"] = "native"
         else:
             payload["activity_kind"] = "mcp"
+    attach_display_labels(payload)
     await callback(payload)
+    await _flush_ui()
 
 
 async def emit_mcp_tool_end(
@@ -127,6 +139,7 @@ async def emit_mcp_tool_end(
     if not callback:
         return
     from backend.mcp.activity_scope import merge_scope_into_payload
+    from backend.mcp.tool_labels import attach_display_labels
 
     payload: Dict[str, Any] = {
         "type": "mcp_tool_end",
@@ -166,7 +179,9 @@ async def emit_mcp_tool_end(
             payload["activity_kind"] = "native"
         else:
             payload["activity_kind"] = "mcp"
+    attach_display_labels(payload, success=success)
     await callback(payload)
+    await _flush_ui()
 
 
 _agent_loop: Optional["McpAgentLoop"] = None
@@ -735,6 +750,7 @@ class McpAgentLoop:
                         tool_info, tool_args, subagent_ctx, subagent_config
                     )
                 calls.append((tc, tool_info, sub_call, call_id, tool_args))
+            # Сразу показать все tools в UI (spinner), галочки — по mcp_tool_end.
             for tc, tool_info, _sub, call_id, tool_args in calls:
                 await emit_mcp_tool_start(
                     event_callback,

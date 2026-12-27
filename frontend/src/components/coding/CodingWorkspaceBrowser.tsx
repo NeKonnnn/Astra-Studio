@@ -17,6 +17,7 @@ import {
   FolderOpen as FolderOpenIcon,
 } from '@mui/icons-material';
 import { useTheme } from '@mui/material/styles';
+import { useAppContext } from '../../contexts/AppContext';
 import { useCodingWorkspaceBrowser } from '../../contexts/CodingWorkspaceBrowserContext';
 import { RIGHT_SIDEBAR_RAIL_OVERLAP_CSS_VAR } from '../../hooks/useRightSidebarInsetCssVar';
 import { fetchCodingWorkspaces } from '../../coding/api';
@@ -124,17 +125,20 @@ export default function CodingWorkspaceBrowser() {
     refreshToken,
     bumpRefresh,
   } = useCodingWorkspaceBrowser();
-  const [codingOn, setCodingOn] = useState(() => isCodingModeEnabled());
+  const { state } = useAppContext();
+  const chatId = state.currentChatId;
+  const [codingOn, setCodingOn] = useState(() => isCodingModeEnabled(chatId));
 
   useEffect(() => {
-    const sync = () => setCodingOn(isCodingModeEnabled());
+    const sync = () => setCodingOn(isCodingModeEnabled(chatId));
+    sync();
     window.addEventListener('astrachatCodingSelectionChanged', sync);
     window.addEventListener('storage', sync);
     return () => {
       window.removeEventListener('astrachatCodingSelectionChanged', sync);
       window.removeEventListener('storage', sync);
     };
-  }, []);
+  }, [chatId]);
 
   const reopenBrowser = () => {
     void (async () => {
@@ -190,9 +194,12 @@ export default function CodingWorkspaceBrowser() {
     };
   }, [workspacePath]);
 
+  // Coding mode выключен — workbench полностью скрыт (и свёрнутая кнопка тоже).
+  if (!codingOn) return null;
+
   // Свёрнуто: кнопка в рабочей зоне справа (не занимает flex-место).
   if (!open) {
-    if (!codingOn && !workspacePath) return null;
+    if (!workspacePath) return null;
     return (
       <Tooltip title="Открыть Coding workbench" placement="left">
         <IconButton

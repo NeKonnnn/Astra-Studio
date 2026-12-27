@@ -49,6 +49,7 @@ import ShareViewPage from './pages/ShareViewPage';
 import { initSettings } from './settings';
 import LlmStatusBanner from './components/LlmStatusBanner';
 import RagReindexStatusBanner from './components/RagReindexStatusBanner';
+import AppUpdateBanner from './components/AppUpdateBanner';
 import StatusToastHost from './components/StatusToastHost';
 import GenerationCompleteToastHost from './components/GenerationCompleteToastHost';
 import { RagReindexStatusProvider } from './contexts/RagReindexStatusContext';
@@ -391,6 +392,7 @@ function App() {
           <Router>
             <RagReindexStatusProvider>
               <RagReindexStatusBanner />
+              <AppUpdateBanner />
               <StatusToastHost />
               <GenerationCompleteToastHost />
               <PluginRunProvider>

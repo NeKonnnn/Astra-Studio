@@ -46,20 +46,24 @@ describe('McpToolCallsPanel', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('заголовок «Инструменты», счётчик выполненных и выполняющихся', () => {
+  it('план: закрытый шаг и живой шаг на одной линии', () => {
     render(
       <McpToolCallsPanel
         toolCalls={[start(), end({ result: 'ok' }), start({ call_id: 'c2', qualified_name: 'srv.b', tool: 'b' })]}
         serverLabels={{ srv: 'Сервер' }}
       />,
     );
-    expect(screen.getByText(/Инструменты \(1\/2, выполняется 1\)/)).toBeInTheDocument();
-    expect(screen.getByText('Выполнено: search')).toBeInTheDocument();
-    expect(screen.getByText('Выполняется: b')).toBeInTheDocument();
-    expect(screen.getAllByText(/AstraChat отправил эту информацию Сервер/).length).toBeGreaterThan(0);
+    expect(screen.getByTestId('tool-plan')).toBeInTheDocument();
+    const nodes = screen.getAllByTestId('tool-plan-node');
+    expect(nodes).toHaveLength(2);
+    expect(nodes[0]).toHaveAttribute('data-status', 'done');
+    expect(nodes[1]).toHaveAttribute('data-status', 'running');
+    expect(screen.getByText('search')).toBeInTheDocument();
+    expect(screen.getAllByText('b…').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Сервер').length).toBeGreaterThan(0);
   });
 
-  it('только субагенты: заголовок «Субагенты», имя агента из аргументов, ошибка помечается', () => {
+  it('только субагенты: имя агента из аргументов, ошибка помечается', () => {
     render(
       <McpToolCallsPanel
         toolCalls={[
@@ -68,24 +72,31 @@ describe('McpToolCallsPanel', () => {
         ]}
       />,
     );
-    expect(screen.getByText(/Субагенты \(0\/1\)/)).toBeInTheDocument();
-    expect(screen.getByText('Ошибка: Аналитик')).toBeInTheDocument();
+    expect(screen.getByText('Ошибка субагента «Аналитик»')).toBeInTheDocument();
     expect(screen.getByText('boom')).toBeInTheDocument();
   });
 
   it('subagent без имени агента показывает название инструмента', () => {
     render(<McpToolCallsPanel toolCalls={[start({ tool: 'subagent', arguments: { agent_name: 5 } }), end({ tool: 'subagent' })]} />);
-    expect(screen.getByText('Выполнено: subagent')).toBeInTheDocument();
+    expect(screen.getByText('Субагент завершён')).toBeInTheDocument();
   });
+
+  const expandPlan = () => {
+    const closed = screen.queryByLabelText('Развернуть');
+    if (closed) fireEvent.click(closed);
+  };
 
   it('JSON в результате форматируется, невалидный JSON и пустой результат обрабатываются', () => {
     const { rerender } = render(
       <McpToolCallsPanel toolCalls={[start({ arguments: { q: 1 } }), end({ result: '{"a":1}' })]} />,
     );
+    expandPlan();
     expect(screen.getByText(/"a": 1/)).toBeInTheDocument();
     rerender(<McpToolCallsPanel toolCalls={[start(), end({ result: '{bad json' })]} />);
+    expandPlan();
     expect(screen.getByText('{bad json')).toBeInTheDocument();
     rerender(<McpToolCallsPanel toolCalls={[start(), end({ result: '' })]} />);
+    expandPlan();
     expect(screen.getAllByText('(пусто)').length).toBeGreaterThan(0);
   });
 
@@ -93,25 +104,23 @@ describe('McpToolCallsPanel', () => {
     const circular: any = { a: 1 };
     circular.self = circular;
     render(<McpToolCallsPanel toolCalls={[start({ arguments: circular }), end({ result: 'r' })]} />);
+    expandPlan();
     expect(screen.getByText('[object Object]')).toBeInTheDocument();
   });
 
-  it('карточка сворачивается кликом и клавишами Enter/пробел; секция сворачивается целиком', () => {
+  it('закрытый шаг плана раскрывается кликом и клавишами Enter/пробел', () => {
     render(<McpToolCallsPanel toolCalls={[start(), end({ result: 'RESULT_TEXT' })]} />);
-    const card = screen.getByText('Выполнено: search').closest('[role="button"]') as HTMLElement;
-    const toggleBtn = screen.getByLabelText('Свернуть');
-    expect(toggleBtn).toBeInTheDocument();
+    const card = screen.getByText('search').closest('[role="button"]') as HTMLElement;
+    expect(screen.getByLabelText('Развернуть')).toBeInTheDocument();
     fireEvent.keyDown(card, { key: 'Enter' });
-    expect(screen.getByLabelText('Развернуть')).toBeInTheDocument();
+    expect(screen.getByLabelText('Свернуть')).toBeInTheDocument();
+    expect(screen.getByText('RESULT_TEXT')).toBeInTheDocument();
     fireEvent.keyDown(card, { key: ' ' });
-    expect(screen.getByLabelText('Свернуть')).toBeInTheDocument();
-    fireEvent.keyDown(card, { key: 'a' });
-    expect(screen.getByLabelText('Свернуть')).toBeInTheDocument();
-    fireEvent.click(card);
     expect(screen.getByLabelText('Развернуть')).toBeInTheDocument();
-    const section = screen.getByText(/Инструменты \(/).closest('[role="button"]') as HTMLElement;
-    fireEvent.click(section);
-    fireEvent.click(section);
+    fireEvent.keyDown(card, { key: 'a' });
+    expect(screen.getByLabelText('Развернуть')).toBeInTheDocument();
+    fireEvent.click(card);
+    expect(screen.getByLabelText('Свернуть')).toBeInTheDocument();
   });
 
   it('выполняющийся вызов показывает таймер по started_at (секунды и миллисекунды)', () => {
@@ -139,10 +148,12 @@ describe('McpToolCallsPanel', () => {
   it('панель поиска по документам показывается только при наличии хитов или файлов', () => {
     const trace = { query: 'запрос', sourceFiles: ['a.pdf'], hits: [] };
     const { rerender } = render(<McpToolCallsPanel toolCalls={[start(), end({ document_search: trace, result: 'r' })]} />);
+    expandPlan();
     expect(screen.getByTestId('doc-panel')).toHaveTextContent('запрос');
     rerender(
       <McpToolCallsPanel toolCalls={[start(), end({ document_search: { query: 'q', sourceFiles: [], hits: [] }, result: 'r' })]} />,
     );
+    expandPlan();
     expect(screen.queryByTestId('doc-panel')).toBeNull();
   });
 
@@ -160,6 +171,7 @@ describe('McpToolCallsPanel', () => {
         ]}
       />,
     );
+    expandPlan();
     const first = screen.getByText('Скачать: отчёт.xlsx');
     fireEvent.click(first);
     await screen.findByText('Скачивание…');
@@ -194,9 +206,7 @@ describe('McpLiveToolsIndicator', () => {
         ]}
       />,
     );
-    expect(screen.getByText('Помощник (gpt)')).toBeInTheDocument();
-    expect(screen.getByText('web')).toBeInTheDocument();
-    expect(screen.getByText('subagent')).toBeInTheDocument();
+    expect(screen.getByText(/Запуск субагента\s*\(\+2\)/)).toBeInTheDocument();
   });
 
   it('без субагентов используется иконка MCP', () => {

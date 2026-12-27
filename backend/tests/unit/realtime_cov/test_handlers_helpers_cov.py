@@ -21,6 +21,9 @@ class Sio:
         if self.fail_on and name in self.fail_on:
             raise RuntimeError("emit failed")
         self.emitted.append((name, payload, room))
+        cb = kw.get("callback")
+        if callable(cb):
+            cb()
 
 
 @pytest.fixture(autouse=True)
@@ -447,6 +450,75 @@ class TestConversationProjectId:
         assert await h.get_conversation_project_id("c") is None
 
 
+class TestStoppedActivitySnapshot:
+    def test_closes_open_tool_and_keeps_last_pending_file(self):
+        tools, pending = h.stopped_activity_snapshot(
+            [],
+            [
+                {
+                    "type": "mcp_tool_start",
+                    "call_id": "c1",
+                    "server_id": "coding",
+                    "tool": "write_file",
+                    "qualified_name": "coding.write_file",
+                    "arguments": {"path": "snake.py"},
+                },
+                {
+                    "type": "mcp_tool_end",
+                    "call_id": "c1",
+                    "tool": "write_file",
+                    "success": True,
+                },
+                {
+                    "type": "mcp_tool_start",
+                    "call_id": "c2",
+                    "tool": "write_file",
+                    "qualified_name": "coding.write_file",
+                },
+                {
+                    "type": "pending_change",
+                    "workspace": "/ws",
+                    "path": "snake.py",
+                    "action": "write",
+                    "content": "print(1)",
+                    "old_content": "",
+                },
+                {
+                    "type": "pending_change",
+                    "workspace": "/ws",
+                    "path": "snake.py",
+                    "action": "edit",
+                    "content": "print(2)",
+                },
+                {"type": "file_change", "path": "already.py", "staged": False, "content": "x"},
+                {"type": "agent_step", "message": "wait"},
+            ],
+        )
+        assert [row["type"] for row in tools] == ["mcp_tool_start", "mcp_tool_end", "mcp_tool_start", "mcp_tool_end"]
+        assert tools[-1]["call_id"] == "c2"
+        assert tools[-1]["success"] is False
+        assert tools[-1]["error"] == "остановлено пользователем"
+        assert pending == [
+            {
+                "workspace": "/ws",
+                "path": "snake.py",
+                "action": "edit",
+                "content": "print(2)",
+                "old_content": None,
+                "diff": None,
+                "timestamp": pending[0]["timestamp"],
+            }
+        ]
+
+    def test_pairs_starts_without_call_id(self):
+        tools, pending = h.stopped_activity_snapshot(
+            [{"type": "mcp_tool_start", "tool": "ls"}, {"type": "mcp_tool_end", "tool": "ls", "success": True}],
+            [],
+        )
+        assert len(tools) == 2
+        assert pending == []
+
+
 class TestInlineAttachmentsMetadata:
     def test_nothing(self):
         assert h._build_user_inline_attachments_metadata(None) is None
@@ -470,3 +542,26 @@ class TestInlineAttachmentsMetadata:
 
     def test_only_context(self):
         assert h._build_user_inline_attachments_metadata("не список", "ctx") == {"inline_context": "ctx"}
+
+
+class TestEmitChatMcpEvent:
+    def test_end_does_not_wait_for_ack(self):
+        sio = Sio()
+
+        async def run():
+            await h._emit_chat_mcp_event(sio, "sid", {"type": "mcp_tool_end", "tool": "search"})
+
+        asyncio.run(run())
+        assert sio.emitted == [("chat_mcp_event", {"type": "mcp_tool_end", "tool": "search"}, "sid")]
+
+    def test_start_returns_after_client_ack(self):
+        sio = Sio()
+
+        async def run():
+            await h._emit_chat_mcp_event(
+                sio, "sid", {"type": "mcp_tool_start", "tool": "search"}, ack_timeout=0.2,
+            )
+
+        asyncio.run(run())
+        assert sio.emitted[0][0] == "chat_mcp_event"
+        assert sio.emitted[0][1]["type"] == "mcp_tool_start"

@@ -1,4 +1,4 @@
-"""Парсинг tool calls из текста ответа модели (Qwen / Hermes XML / JSON)."""
+"""Парсинг tool calls из текста ответа модели (XML / JSON)."""
 
 from __future__ import annotations
 
@@ -265,7 +265,7 @@ def extract_tool_calls_from_content(text: str) -> Tuple[str, List[ToolCall]]:
                 return parsed if isinstance(parsed, dict) else {}
             except json.JSONDecodeError:
                 return {}
-        # Qwen/Hermes: <parameter=path>...</parameter>
+        # XML: <parameter=path>...</parameter>
         args: Dict[str, Any] = {
             pm.group(1): pm.group(2).strip() for pm in _QWEN_PARAM.finditer(body)
         }

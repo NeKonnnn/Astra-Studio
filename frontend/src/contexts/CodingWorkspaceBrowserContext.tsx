@@ -2,15 +2,27 @@ import React, {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { deleteCodingFs, writeCodingFs } from '../coding/api';
+import { isCodingModeEnabled } from '../coding/selectionStorage';
 import type { CodingPendingChange } from '../coding/types';
 import type {
   BashApprovalDecision,
   BashApprovalRequest,
 } from '../components/coding/CodingBashApprovalCard';
+import { useAppContext } from './AppContext';
+
+export type CodingLiveProgress = {
+  active: boolean;
+  message: string;
+  round?: number;
+  elapsedSec?: number;
+  phase?: 'llm_wait' | 'tools' | string;
+};
 
 type CodingWorkspaceBrowserContextValue = {
   open: boolean;
@@ -20,6 +32,8 @@ type CodingWorkspaceBrowserContextValue = {
   /** Мгновенный контент после write (auto-apply), пока диск/refresh догоняет — как в Cursor. */
   liveContents: Record<string, string>;
   bashApprovals: BashApprovalRequest[];
+  /** Статус ожидания LLM / coding progress (heartbeat), чтобы UI не выглядел «зависшим». */
+  liveProgress: CodingLiveProgress | null;
   openBrowser: (workspacePath: string, filePath?: string | null) => void;
   closeBrowser: () => void;
   selectFile: (path: string) => void;
@@ -50,6 +64,7 @@ export function useCodingWorkspaceBrowser(): CodingWorkspaceBrowserContextValue 
       pendingChanges: [],
       liveContents: {},
       bashApprovals: [],
+      liveProgress: null,
       openBrowser: () => {
         console.warn('CodingWorkspaceBrowserProvider отсутствует');
       },
@@ -69,15 +84,63 @@ export function useCodingWorkspaceBrowser(): CodingWorkspaceBrowserContextValue 
 }
 
 export function CodingWorkspaceBrowserProvider({ children }: { children: React.ReactNode }) {
+  const { state } = useAppContext();
+  const chatId = state.currentChatId;
   const [open, setOpen] = useState(false);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [pendingChanges, setPendingChanges] = useState<CodingPendingChange[]>([]);
   const [liveContents, setLiveContents] = useState<Record<string, string>>({});
   const [bashApprovals, setBashApprovals] = useState<BashApprovalRequest[]>([]);
+  const [liveProgress, setLiveProgress] = useState<CodingLiveProgress | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
+  const prevChatRef = useRef<string | null>(null);
+  const hydratedChatRef = useRef<string | null>(null);
 
   const bumpRefresh = useCallback(() => setRefreshToken((n) => n + 1), []);
+
+  // После Stop/F5 staged-правки лежат в metadata сообщения, не в памяти вкладки.
+  useEffect(() => {
+    const nextChat = chatId ?? null;
+    if (prevChatRef.current !== nextChat) {
+      prevChatRef.current = nextChat;
+      hydratedChatRef.current = null;
+      setPendingChanges([]);
+      setLiveContents({});
+    }
+    if (!chatId || hydratedChatRef.current === chatId) return;
+    const chat = state.chats.find((c) => c.id === chatId);
+    if (!chat || chat.messagesUnloaded) return;
+    hydratedChatRef.current = chatId;
+    const byPath = new Map<string, CodingPendingChange>();
+    for (const message of chat.messages) {
+      for (const raw of message.codingPendingChanges || []) {
+        const path = String(raw.path || '').trim();
+        if (!path) continue;
+        const action = raw.action === 'delete' || raw.action === 'edit' || raw.action === 'patch'
+          ? raw.action
+          : 'write';
+        byPath.set(path, {
+          id: `${path}::restored`,
+          workspace: String(raw.workspace || ''),
+          path,
+          action,
+          content: raw.content == null ? null : String(raw.content),
+          oldContent: raw.oldContent == null ? null : String(raw.oldContent),
+          diff: raw.diff == null ? null : String(raw.diff),
+          timestamp: typeof raw.timestamp === 'number' ? raw.timestamp : Date.now(),
+        });
+      }
+    }
+    if (!byPath.size) return;
+    const items: CodingPendingChange[] = [];
+    byPath.forEach((item) => items.push(item));
+    setPendingChanges(items);
+    const ws = items.find((item) => item.workspace)?.workspace;
+    if (ws) setWorkspacePath(ws);
+    setSelectedPath(items[items.length - 1].path);
+    setOpen(true);
+  }, [chatId, state.chats]);
 
   const openBrowser = useCallback((ws: string, filePath?: string | null) => {
     const trimmed = String(ws || '').trim();
@@ -88,6 +151,21 @@ export function CodingWorkspaceBrowserProvider({ children }: { children: React.R
   }, []);
 
   const closeBrowser = useCallback(() => setOpen(false), []);
+
+  // Выключение Coding mode текущего чата → спрятать workbench.
+  React.useEffect(() => {
+    const onCodingSelection = () => {
+      if (!isCodingModeEnabled(chatId)) setOpen(false);
+    };
+    // Смена чата: не оставлять панель от предыдущего чата, если там coding off.
+    if (!isCodingModeEnabled(chatId)) setOpen(false);
+    window.addEventListener('astrachatCodingSelectionChanged', onCodingSelection);
+    window.addEventListener('storage', onCodingSelection);
+    return () => {
+      window.removeEventListener('astrachatCodingSelectionChanged', onCodingSelection);
+      window.removeEventListener('storage', onCodingSelection);
+    };
+  }, [chatId]);
 
   const selectFile = useCallback((path: string) => {
     setSelectedPath(String(path || '').trim() || null);
@@ -220,12 +298,32 @@ export function CodingWorkspaceBrowserProvider({ children }: { children: React.R
       }
       bumpRefresh();
     };
+    const onProgress = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (!detail || detail.active === false) {
+        setLiveProgress(null);
+        return;
+      }
+      const message = String(detail.message || '').trim();
+      if (!message) {
+        setLiveProgress(null);
+        return;
+      }
+      setLiveProgress({
+        active: true,
+        message,
+        round: typeof detail.round === 'number' ? detail.round : undefined,
+        elapsedSec: typeof detail.elapsedSec === 'number' ? detail.elapsedSec : undefined,
+        phase: detail.phase ? String(detail.phase) : undefined,
+      });
+    };
     window.addEventListener('astrachatCodingPendingChange', onPending as EventListener);
     window.addEventListener('astrachatCodingBashApproval', onBash as EventListener);
     window.addEventListener('astrachatCodingBashApprovalDone', onBashDone as EventListener);
     window.addEventListener('astrachatCodingOpenBrowser', onOpenBrowser as EventListener);
     window.addEventListener('astrachatCodingFsChanged', onFsChanged as EventListener);
     window.addEventListener('astrachatCodingFileChange', onFileChange as EventListener);
+    window.addEventListener('astrachatCodingProgress', onProgress as EventListener);
     return () => {
       window.removeEventListener('astrachatCodingPendingChange', onPending as EventListener);
       window.removeEventListener('astrachatCodingBashApproval', onBash as EventListener);
@@ -233,6 +331,7 @@ export function CodingWorkspaceBrowserProvider({ children }: { children: React.R
       window.removeEventListener('astrachatCodingOpenBrowser', onOpenBrowser as EventListener);
       window.removeEventListener('astrachatCodingFsChanged', onFsChanged as EventListener);
       window.removeEventListener('astrachatCodingFileChange', onFileChange as EventListener);
+      window.removeEventListener('astrachatCodingProgress', onProgress as EventListener);
     };
   }, [upsertPendingChange, openBrowser, bumpRefresh]);
 
@@ -282,6 +381,7 @@ export function CodingWorkspaceBrowserProvider({ children }: { children: React.R
       pendingChanges,
       liveContents,
       bashApprovals,
+      liveProgress,
       openBrowser,
       closeBrowser,
       selectFile,
@@ -301,6 +401,7 @@ export function CodingWorkspaceBrowserProvider({ children }: { children: React.R
       pendingChanges,
       liveContents,
       bashApprovals,
+      liveProgress,
       openBrowser,
       closeBrowser,
       selectFile,

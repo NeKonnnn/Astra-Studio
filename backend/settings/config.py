@@ -737,6 +737,15 @@ class CodingAgentConfig(BaseModel):
     max_tool_calls: int = 40
     bash_timeout_sec: int = 60
     python_timeout_sec: int = 60
+    # HTTP read timeout к LLM для coding (write_file с полным кодом часто >5 мин на малых моделях).
+    llm_timeout_sec: int = 1800
+    # Лимит символов stdout/stderr bash/python после truncate.
+    bash_max_output_chars: int = 40_000
+    # Сжатие tool-результатов в истории loop при превышении порога.
+    context_max_chars: int = 120_000
+    # Delegate / subagent (глубина 1).
+    delegate_max_rounds: int = 8
+    delegate_max_parallel: int = 1
     allowed_roots: List[str] = Field(default_factory=list)
     # host-путь (Windows) → путь внутри контейнера Docker
     path_aliases: Dict[str, str] = Field(default_factory=dict)
@@ -758,6 +767,11 @@ class CodingAgentConfig(BaseModel):
             ("CODING_AGENT_MAX_TOOL_CALLS", "max_tool_calls"),
             ("CODING_AGENT_BASH_TIMEOUT_SEC", "bash_timeout_sec"),
             ("CODING_AGENT_PYTHON_TIMEOUT_SEC", "python_timeout_sec"),
+            ("CODING_AGENT_LLM_TIMEOUT_SEC", "llm_timeout_sec"),
+            ("CODING_AGENT_BASH_MAX_OUTPUT_CHARS", "bash_max_output_chars"),
+            ("CODING_AGENT_CONTEXT_MAX_CHARS", "context_max_chars"),
+            ("CODING_AGENT_DELEGATE_MAX_ROUNDS", "delegate_max_rounds"),
+            ("CODING_AGENT_DELEGATE_MAX_PARALLEL", "delegate_max_parallel"),
         ):
             val = os.getenv(env_key)
             if val is not None:

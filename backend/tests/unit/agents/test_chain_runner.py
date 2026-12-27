@@ -10,8 +10,11 @@ class FakeSio:
     def __init__(self):
         self.events = []
 
-    async def emit(self, event, payload=None, room=None):
+    async def emit(self, event, payload=None, room=None, **kwargs):
         self.events.append((event, payload, room))
+        cb = kwargs.get("callback")
+        if callable(cb):
+            cb()
 
     def named(self, name):
         return [p for e, p, _ in self.events if e == name]
