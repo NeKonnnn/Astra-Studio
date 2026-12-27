@@ -30,6 +30,10 @@ import {
 } from '../../voiceAssistant';
 import { fetchVaTtsStatus } from '../../voiceAssistant/ttsStatus';
 import { speakConfirmation } from '../../voiceAssistant/ttsConfirm';
+import { MIC_GET_USER_MEDIA } from '../../voiceAssistant/micConstraints';
+import { blobToWav16k } from '../../voiceAssistant/pcmWav';
+import { fetchVoiceIdStatus } from '../../voiceAssistant/voiceCheck';
+import { VOICE_ASSISTANT_VOICE_ID_CHANGED } from '../../voiceAssistant/types';
 import { authFetch, getApiUrl, API_ENDPOINTS } from '../../config/api';
 import { useAppActions } from '../../contexts/AppContext';
 import { useHotkeyBindings } from '../../hooks/useHotkeyBindings';
@@ -46,12 +50,26 @@ export default function VoiceAssistantSettings() {
   const [refText, setRefText] = useState('');
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
+  const [voiceEnrolled, setVoiceEnrolled] = useState(false);
+  const [voiceLines, setVoiceLines] = useState<string[]>([]);
+  const [voiceClips, setVoiceClips] = useState<Array<Blob | null>>([null, null, null]);
+  const [voiceRecIdx, setVoiceRecIdx] = useState<number | null>(null);
+  const [voiceSaving, setVoiceSaving] = useState(false);
+  const voiceRecRef = useRef<MediaRecorder | null>(null);
+  const voiceChunksRef = useRef<BlobPart[]>([]);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
   const { showNotification } = useAppActions();
   const webSpeech = isWebSpeechAvailable();
 
   const refreshTts = async () => {
     const st = await fetchVaTtsStatus(true);
     setTtsStatus(st);
+  };
+
+  const refreshVoiceId = async () => {
+    const st = await fetchVoiceIdStatus();
+    setVoiceEnrolled(st.enrolled);
+    if (st.lines.length) setVoiceLines(st.lines);
   };
 
   const refreshProfile = async () => {
@@ -74,6 +92,7 @@ export default function VoiceAssistantSettings() {
     window.addEventListener(VOICE_ASSISTANT_SETTINGS_CHANGED, onChange);
     void refreshTts();
     void refreshProfile();
+    void refreshVoiceId();
     return () => window.removeEventListener(VOICE_ASSISTANT_SETTINGS_CHANGED, onChange);
   }, []);
 
@@ -184,6 +203,147 @@ export default function VoiceAssistantSettings() {
             sx={{ mt: 2, maxWidth: 360 }}
             helperText="BCP-47, по умолчанию ru-RU"
           />
+        </CardContent>
+      </Card>
+
+      <Card sx={{ mb: 3 }}>
+        <CardContent>
+          <Typography variant="subtitle1" gutterBottom>
+            Слушать только мой голос
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+            Запишите три фразы обычным голосом. После этого помощник откликается на вас и
+            пропускает шум, телевизор, чужие голоса и эхо озвучки. Пока слепка нет, слышен любой голос.
+          </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, flexWrap: 'wrap' }}>
+            <Chip
+              size="small"
+              color={voiceEnrolled ? 'success' : 'default'}
+              label={voiceEnrolled ? 'Голос записан' : 'Голос не записан'}
+            />
+          </Box>
+          {(voiceLines.length ? voiceLines : [
+            'Астра, какая сегодня погода и какие у меня встречи?',
+            'Астра, открой новый чат и найди вчерашнее обсуждение.',
+            'Астра, поставь таймер на десять минут и напомни размяться.',
+          ]).map((line, i) => (
+            <Box key={line} sx={{ mb: 1.5 }}>
+              <Typography variant="body2" sx={{ mb: 0.5 }}>
+                {i + 1}. {line}
+              </Typography>
+              <Button
+                size="small"
+                variant={voiceRecIdx === i ? 'contained' : 'outlined'}
+                color={voiceRecIdx === i ? 'error' : 'primary'}
+                startIcon={<MicIcon />}
+                disabled={voiceRecIdx !== null && voiceRecIdx !== i}
+                onClick={() => {
+                  if (voiceRecIdx === i) {
+                    voiceRecRef.current?.stop();
+                    return;
+                  }
+                  void (async () => {
+                    try {
+                      const stream = await navigator.mediaDevices.getUserMedia(MIC_GET_USER_MEDIA);
+                      voiceStreamRef.current = stream;
+                      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+                        ? 'audio/webm;codecs=opus'
+                        : 'audio/webm';
+                      const rec = new MediaRecorder(stream, { mimeType: mime });
+                      voiceChunksRef.current = [];
+                      const t0 = Date.now();
+                      rec.ondataavailable = (e) => {
+                        if (e.data.size) voiceChunksRef.current.push(e.data);
+                      };
+                      rec.onstop = () => {
+                        stream.getTracks().forEach((t) => t.stop());
+                        voiceStreamRef.current = null;
+                        const secs = (Date.now() - t0) / 1000;
+                        setVoiceRecIdx(null);
+                        if (secs < 1.5) {
+                          showNotification('warning', 'Слишком коротко. Прочитайте фразу целиком.');
+                          return;
+                        }
+                        const blob = new Blob(voiceChunksRef.current, { type: mime });
+                        setVoiceClips((prev) => prev.map((c, j) => (j === i ? blob : c)));
+                      };
+                      voiceRecRef.current = rec;
+                      rec.start();
+                      setVoiceRecIdx(i);
+                      window.setTimeout(() => {
+                        if (voiceRecRef.current?.state === 'recording') voiceRecRef.current.stop();
+                      }, 8000);
+                    } catch {
+                      showNotification('error', 'Нет доступа к микрофону');
+                    }
+                  })();
+                }}
+              >
+                {voiceRecIdx === i ? 'Стоп' : voiceClips[i] ? 'Перезаписать' : 'Записать'}
+              </Button>
+              {voiceClips[i] && (
+                <Chip size="small" sx={{ ml: 1 }} color="success" label="есть запись" />
+              )}
+            </Box>
+          ))}
+          <Button
+            variant="contained"
+            sx={{ mr: 1 }}
+            disabled={voiceSaving || voiceClips.some((c) => !c) || voiceRecIdx !== null}
+            onClick={() => {
+              void (async () => {
+                setVoiceSaving(true);
+                try {
+                  const form = new FormData();
+                  for (let i = 0; i < voiceClips.length; i += 1) {
+                    const clip = voiceClips[i];
+                    if (!clip) return;
+                    const wav = await blobToWav16k(clip);
+                    form.append('files', wav, `clip${i}.wav`);
+                  }
+                  const resp = await authFetch(getApiUrl(API_ENDPOINTS.VOICE_ASSISTANT_VOICE_ID), {
+                    method: 'POST',
+                    body: form,
+                  });
+                  if (!resp.ok) {
+                    const err = await resp.json().catch(() => ({}));
+                    showNotification(
+                      'error',
+                      (err as { detail?: string }).detail || 'Не удалось сохранить голос',
+                    );
+                    return;
+                  }
+                  setVoiceEnrolled(true);
+                  setVoiceClips([null, null, null]);
+                  window.dispatchEvent(new Event(VOICE_ASSISTANT_VOICE_ID_CHANGED));
+                  showNotification('success', 'Голос сохранён. Помощник слушает только вас.');
+                } catch {
+                  showNotification('error', 'Не удалось обработать запись');
+                } finally {
+                  setVoiceSaving(false);
+                }
+              })();
+            }}
+          >
+            {voiceSaving ? 'Сохраняю…' : 'Сохранить мой голос'}
+          </Button>
+          <Button
+            variant="text"
+            color="inherit"
+            disabled={!voiceEnrolled}
+            onClick={() => {
+              void (async () => {
+                await authFetch(getApiUrl(API_ENDPOINTS.VOICE_ASSISTANT_VOICE_ID), {
+                  method: 'DELETE',
+                });
+                setVoiceEnrolled(false);
+                window.dispatchEvent(new Event(VOICE_ASSISTANT_VOICE_ID_CHANGED));
+                showNotification('info', 'Слепок голоса удалён. Снова слышен любой голос.');
+              })();
+            }}
+          >
+            Забыть мой голос
+          </Button>
         </CardContent>
       </Card>
 
@@ -317,7 +477,7 @@ export default function VoiceAssistantSettings() {
               }
               void (async () => {
                 try {
-                  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                  const stream = await navigator.mediaDevices.getUserMedia(MIC_GET_USER_MEDIA);
                   const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
                     ? 'audio/webm;codecs=opus'
                     : 'audio/webm';

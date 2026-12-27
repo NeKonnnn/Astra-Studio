@@ -41,6 +41,9 @@ export function appendVaHistory(
 ): VaHistoryEntry | null {
   const trimmed = String(text || '').trim();
   if (!trimmed) return null;
+  const prev = loadVaHistory();
+  const last = prev[prev.length - 1];
+  if (last && last.role === role && last.text === trimmed) return last;
   const entry: VaHistoryEntry = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     role,
@@ -48,7 +51,7 @@ export function appendVaHistory(
     at: Date.now(),
     kind,
   };
-  const next = [...loadVaHistory(), entry];
+  const next = [...prev, entry];
   saveVaHistory(next);
   return entry;
 }

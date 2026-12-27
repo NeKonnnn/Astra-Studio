@@ -10,9 +10,51 @@ from backend.settings.logging import get_logger
 from backend.voice_assistant.catalog import (
     CONFIRM_PHRASES,
     INTENT_DESCRIPTIONS,
+    _norm,
     llm_system_prompt,
     match_rules,
 )
+
+_QUESTION_START = re.compile(
+    r"^(что|кто|как|где|когда|почему|зачем|сколько|какой|какая|какие|какое|чем|куда|откуда)\b"
+)
+_COMMAND_START = re.compile(
+    r"^(открой|открыть|создай|создать|удали|удалить|выбери|включи|выключи|отключи|"
+    r"покажи|перейди|напиши|отправь|скажи|найди|поиск|ищи|сбрось|убери|очисти|"
+    r"прочитай|озвучь|останови|стоп|прекрати|подключи|используй|поставь|новый|"
+    r"закрой|хватит|настройки|инструменты|проект|агент|транскрибатор|конструктор|"
+    r"без|disable|enable|send|write|new|delete|stop)\b"
+)
+_COMPLETE_SHORT = re.compile(
+    r"^(стоп|хватит|настройки|инструменты|транскрибатор|конструктор|stop|disable)$"
+)
+_NEEDS_OBJECT = re.compile(
+    r"^(открой|открыть|создай|создать|удали|удалить|выбери|включи|выключи|отключи|"
+    r"покажи|перейди|напиши|отправь|скажи|найди|поиск|ищи|сбрось|убери|очисти|"
+    r"прочитай|озвучь|останови|прекрати|подключи|используй|поставь|новый|закрой|"
+    r"проект|агент|без|enable|send|write|new|delete)$"
+)
+
+
+def looks_like_voice_command(text: str) -> bool:
+    """Свободный вопрос не классифицируем вторым LLM-вызовом."""
+    cleaned = _norm(text)
+    if not cleaned:
+        return False
+    if _QUESTION_START.search(cleaned):
+        return False
+    return bool(_COMMAND_START.search(cleaned))
+
+
+def is_incomplete_voice_command(text: str) -> bool:
+    """Одно слово-глагол без объекта: LLM-разбор только займёт реплику."""
+    cleaned = _norm(text)
+    if not cleaned or " " in cleaned:
+        return False
+    if _COMPLETE_SHORT.search(cleaned):
+        return False
+    return bool(_NEEDS_OBJECT.search(cleaned))
+
 
 logger = get_logger(__name__)
 
@@ -76,7 +118,11 @@ def parse_voice_intent(text: str, *, ask_agent=None, model_path: Optional[str] =
     if ruled:
         return ruled
 
-    if not ask_agent:
+    if (
+        not ask_agent
+        or not looks_like_voice_command(cleaned)
+        or is_incomplete_voice_command(cleaned)
+    ):
         return {
             "intent": "unknown",
             "params": {},
@@ -91,6 +137,9 @@ def parse_voice_intent(text: str, *, ask_agent=None, model_path: Optional[str] =
             streaming=False,
             model_path=model_path,
             system_prompt=llm_system_prompt(),
+            enable_thinking=False,
+            service_call=True,
+            max_tokens=256,
         )
         parsed = _extract_json(raw if isinstance(raw, str) else str(raw))
         if parsed:

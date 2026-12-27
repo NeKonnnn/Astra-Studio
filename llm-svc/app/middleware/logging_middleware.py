@@ -68,34 +68,48 @@ class LoggingMiddleware(BaseHTTPMiddleware):
         content_parts: List[str] = []
         async def logging_iterator() -> AsyncGenerator[bytes, None]:
             """Итератор, который собирает содержимое для логирования, но не блокирует поток"""
-            async for chunk in original_iterator:
-                yield chunk  # Сразу отдаем клиенту
-                try:
-                    # Декодируем чанк и извлекаем содержимое
-                    chunk_text = chunk.decode('utf-8', errors='ignore')
-                    # Для SSE формата (data: {...})
-                    if chunk_text.startswith('data:'):
-                        try:
-                            # Извлекаем JSON из data: {...}
-                            json_str = chunk_text[5:].strip()
-                            if json_str.startswith('{') and json_str.endswith('}'):
-                                chunk_data = json.loads(json_str)
-                                # Извлекаем content из delta, если есть
-                                if (chunk_data.get('choices') and 
-                                    isinstance(chunk_data['choices'], list) and 
-                                    len(chunk_data['choices']) > 0 and
-                                    'delta' in chunk_data['choices'][0] and
-                                    'content' in chunk_data['choices'][0]['delta']):
-                                    content = chunk_data['choices'][0]['delta']['content']
-                                    if content:
-                                        content_parts.append(content)
-                        except (json.JSONDecodeError, KeyError, TypeError):
-                            pass
-                    # Для обычного текстового потока
-                    elif chunk_text.strip():
-                        content_parts.append(chunk_text.strip())
-                except Exception as e:
-                    logger.debug(f"Request {request_id}: Error processing stream chunk: {str(e)}")
+            try:
+                async for chunk in original_iterator:
+                    yield chunk  # Сразу отдаем клиенту
+                    try:
+                        # Декодируем чанк и извлекаем содержимое
+                        chunk_text = chunk.decode('utf-8', errors='ignore')
+                        # Для SSE формата (data: {...})
+                        if chunk_text.startswith('data:'):
+                            try:
+                                # Извлекаем JSON из data: {...}
+                                json_str = chunk_text[5:].strip()
+                                if json_str.startswith('{') and json_str.endswith('}'):
+                                    chunk_data = json.loads(json_str)
+                                    # Извлекаем content из delta, если есть
+                                    if (chunk_data.get('choices') and
+                                        isinstance(chunk_data['choices'], list) and
+                                        len(chunk_data['choices']) > 0 and
+                                        'delta' in chunk_data['choices'][0] and
+                                        'content' in chunk_data['choices'][0]['delta']):
+                                        content = chunk_data['choices'][0]['delta']['content']
+                                        if content:
+                                            content_parts.append(content)
+                            except (json.JSONDecodeError, KeyError, TypeError):
+                                pass
+                        # Для обычного текстового потока
+                        elif chunk_text.strip() and not chunk_text.startswith(':'):
+                            content_parts.append(chunk_text.strip())
+                    except Exception as e:
+                        logger.debug(f"Request {request_id}: Error processing stream chunk: {str(e)}")
+            finally:
+                # Клиент часто обрывает чтение на [DONE]. Без aclose внутренний
+                # генератор llama остаётся висеть и держит lock реплики.
+                aclose = getattr(original_iterator, "aclose", None)
+                if callable(aclose):
+                    try:
+                        await aclose()
+                    except Exception:
+                        logger.debug(
+                            "Request %s: stream iterator close failed",
+                            request_id,
+                            exc_info=True,
+                        )
         # Создаем новый ответ с нашим итератором
         new_response = StreamingResponse(
             logging_iterator(),

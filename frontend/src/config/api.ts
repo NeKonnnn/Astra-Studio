@@ -30,6 +30,8 @@ export const API_ENDPOINTS = {
   VOICE_ASSISTANT_VOICE_PROFILE: '/api/voice-assistant/voice-profile',
   VOICE_ASSISTANT_OMNIVOICE_STATUS: '/api/voice-assistant/omnivoice/status',
   VOICE_ASSISTANT_OMNIVOICE_SYNTH: '/api/voice-assistant/omnivoice/synthesize',
+  VOICE_ASSISTANT_VOICE_ID: '/api/voice-assistant/voice-id',
+  VOICE_ASSISTANT_VOICE_ID_CHECK: '/api/voice-assistant/voice-id/check',
   
   // Транскрибация
   TRANSCRIBE_UPLOAD: '/api/transcribe/upload',

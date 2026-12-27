@@ -142,6 +142,8 @@ async def iter_ask_sse(
                 system_prompt=ASK_SYSTEM,
                 max_tokens=256,
                 temperature=0.6,
+                enable_thinking=False,
+                service_call=True,
             )
             loop.call_soon_threadsafe(queue.put_nowait, ("done", "", ""))
         except Exception as e:

@@ -122,6 +122,7 @@ export type TtsStatusResponse = {
 
 export const VOICE_ASSISTANT_SETTINGS_CHANGED = 'astrachat:voice-assistant-settings-changed';
 export const VOICE_ASSISTANT_STATUS_CHANGED = 'astrachat:voice-assistant-status-changed';
+export const VOICE_ASSISTANT_VOICE_ID_CHANGED = 'astrachat:voice-assistant-voice-id-changed';
 
 export const SILERO_VOICE_OPTIONS: Array<{ id: string; label: string }> = [
   { id: 'baya', label: 'Baya (ж)' },

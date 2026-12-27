@@ -105,8 +105,8 @@ export class ContinuousSpeechRecognition {
           if (result.isFinal) finalText += `${transcript} `;
           else interim += `${transcript} `;
         }
-        const partial = (interim || finalText).trim();
-        if (partial) this.handlers.onPartial?.(partial);
+        const interimText = interim.trim();
+        if (interimText) this.handlers.onPartial?.(interimText);
         const finalized = finalText.trim();
         if (finalized) this.handlers.onFinal?.(finalized);
       };

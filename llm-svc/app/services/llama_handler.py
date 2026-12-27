@@ -139,6 +139,20 @@ class LlamaHandler(BaseLLMHandler):
             await slot.gen_lock.acquire()
             return slot
 
+    async def _try_acquire_replica(self, model_id: str) -> Optional[_Slot]:
+        """Свободная реплика сразу, иначе None — стрим может слать keepalive."""
+        replicas = self._replicas(model_id)
+        if not replicas:
+            raise ValueError(f"Model '{model_id}' is not loaded")
+        free = [s for s in replicas if not s.gen_lock.locked()]
+        if not free:
+            return None
+        slot = free[0]
+        if slot.gen_lock.locked():
+            return None
+        await slot.gen_lock.acquire()
+        return slot
+
     @property
     def model(self) -> Optional[Llama]:
         slot = self._primary_slot()
@@ -587,8 +601,26 @@ class LlamaHandler(BaseLLMHandler):
         # Несколько реплик (LLM_INFERENCE_REPLICAS) позволяют параллельные чаты.
         if stream:
             async def stream_generator():
-                slot = await self._acquire_replica(slot_id)
+                slot = None
+                stream_result = None
+                released = False
+
+                def release_slot() -> None:
+                    nonlocal released
+                    if released or slot is None:
+                        return
+                    released = True
+                    if slot.gen_lock.locked():
+                        slot.gen_lock.release()
+
                 try:
+                    # Пока реплика занята, шлём keepalive: иначе клиент рвёт
+                    # SSE по idle-timeout, а брошенный генератор держит lock.
+                    while slot is None:
+                        slot = await self._try_acquire_replica(slot_id)
+                        if slot is None:
+                            yield ": keepalive\n\n"
+                            await asyncio.sleep(1.0)
                     stream_result = await self._try_create_completion(
                         slot.llama,
                         messages,
@@ -624,10 +656,19 @@ class LlamaHandler(BaseLLMHandler):
                             }
                         }
                         yield f"data: {json.dumps(err_payload)}\n\n"
-                    finally:
-                        yield "data: [DONE]\n\n"
+                    # Клиент (httpx) останавливается на [DONE] и часто не
+                    # закрывает генератор. Lock нужно отпустить ДО этого yield,
+                    # иначе следующая реплика ждёт сборщик мусора минутами.
+                    release_slot()
+                    yield "data: [DONE]\n\n"
                 finally:
-                    slot.gen_lock.release()
+                    closer = getattr(stream_result, "close", None)
+                    if callable(closer):
+                        try:
+                            closer()
+                        except Exception:
+                            logger.debug("stream_result close failed", exc_info=True)
+                    release_slot()
 
             return stream_generator()
 

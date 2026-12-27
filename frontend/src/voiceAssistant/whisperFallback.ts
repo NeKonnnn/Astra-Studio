@@ -1,4 +1,6 @@
 import { authFetch, getApiUrl, API_ENDPOINTS } from '../config/api';
+import { MIC_GET_USER_MEDIA } from './micConstraints';
+import { looksLikeNoiseTranscript } from './noiseFilter';
 
 /**
  * Fallback STT через WhisperX: короткая запись MediaRecorder → /api/voice/recognize.
@@ -21,7 +23,7 @@ export class WhisperFallbackListener {
   async start(): Promise<boolean> {
     if (this.active) return true;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      this.stream = await navigator.mediaDevices.getUserMedia(MIC_GET_USER_MEDIA);
       const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
         ? 'audio/webm;codecs=opus'
         : 'audio/webm';
@@ -88,7 +90,7 @@ export class WhisperFallbackListener {
       }
       const data = (await resp.json()) as { text?: string; transcript?: string };
       const text = String(data.text || data.transcript || '').trim();
-      if (text) this.onText(text);
+      if (text && !looksLikeNoiseTranscript(text)) this.onText(text);
     } catch (e) {
       this.onError(e instanceof Error ? e.message : 'Ошибка распознавания');
     }

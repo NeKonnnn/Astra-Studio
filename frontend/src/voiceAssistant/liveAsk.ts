@@ -17,6 +17,8 @@ export type LiveAskHandlers = {
   onToken?: (chunk: string, full: string) => void;
   onDone?: (full: string) => void;
   onError?: (error: string) => void;
+  /** Озвучка ждёт проверки голоса; false — оборвать без TTS. */
+  waitUntilSpeak?: Promise<boolean>;
 };
 
 export type LiveAskHandle = {
@@ -47,6 +49,38 @@ export function startLiveAsk(
     bargeInStopAll();
     resetTtsAbortFlag();
     vaLog('live_ask_start', { text });
+
+    let speakReady = !handlers?.waitUntilSpeak;
+    let speakDenied = false;
+    const pendingSpeak: string[] = [];
+    const enqueueWhenReady = (phrase: string) => {
+      if (aborted || speakDenied || !phrase) return;
+      if (!speakReady) {
+        pendingSpeak.push(phrase);
+        return;
+      }
+      void enqueueSpeak(phrase, ttsOpts);
+    };
+    const flushPendingSpeak = async () => {
+      if (aborted || speakDenied) return;
+      while (pendingSpeak.length && !aborted && !speakDenied) {
+        await enqueueSpeak(pendingSpeak.shift()!, ttsOpts);
+      }
+    };
+    const waitSpeak = handlers?.waitUntilSpeak
+      ? handlers.waitUntilSpeak.then((ok) => {
+          if (!ok) {
+            speakDenied = true;
+            abort();
+            return false;
+          }
+          speakReady = true;
+          while (pendingSpeak.length && !aborted) {
+            void enqueueSpeak(pendingSpeak.shift()!, ttsOpts);
+          }
+          return true;
+        })
+      : Promise.resolve(true);
 
     try {
       const headers = {
@@ -99,7 +133,7 @@ export function startLiveAsk(
             sentenceBuf = rest;
             for (const s of sentences) {
               if (aborted) break;
-              void enqueueSpeak(s, ttsOpts);
+              enqueueWhenReady(s);
             }
           } else if (evt.type === 'error') {
             handlers?.onError?.(evt.error || 'error');
@@ -108,7 +142,10 @@ export function startLiveAsk(
             // хвост
             const tail = sentenceBuf.trim();
             sentenceBuf = '';
-            if (tail && !aborted) await enqueueSpeak(tail, ttsOpts);
+            if (tail && !aborted) enqueueWhenReady(tail);
+            const allowed = await waitSpeak;
+            if (!allowed || aborted) return full.trim();
+            await flushPendingSpeak();
             await flushTtsQueue();
             handlers?.onDone?.(full);
             vaLog('live_ask_done', { answer: full.slice(0, 200) });
@@ -118,10 +155,11 @@ export function startLiveAsk(
 
       // если поток оборвался без done
       const tail = sentenceBuf.trim();
-      if (tail && !aborted) {
-        await enqueueSpeak(tail, ttsOpts);
-        await flushTtsQueue();
-      }
+      if (tail && !aborted) enqueueWhenReady(tail);
+      const allowed = await waitSpeak;
+      if (!allowed || aborted) return full.trim();
+      await flushPendingSpeak();
+      await flushTtsQueue();
       return full.trim();
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') {

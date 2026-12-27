@@ -4,6 +4,7 @@ import { useAppActions, useAppContext } from '../contexts/AppContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useSocket } from '../contexts/SocketContext';
 import { executeVoiceIntent } from './intentExecutor';
+import { looksLikeIncompleteVoiceCommand, looksLikeVoiceCommand } from './commandShape';
 import { matchLocalIntent } from './intentMatcher';
 import { parseIntentRemote } from './parseRemote';
 import { startLiveAsk, type LiveAskHandle } from './liveAsk';
@@ -21,8 +22,11 @@ import {
 } from './ttsQueue';
 import { appendVaHistory } from './conversationHistory';
 import { fetchVaTtsStatus } from './ttsStatus';
-import { detectWakeWord } from './wakeWord';
+import { detectWakeWord, normalizeSpeechText } from './wakeWord';
 import { WhisperFallbackListener } from './whisperFallback';
+import { looksLikeNoiseTranscript } from './noiseFilter';
+import { SpeakerMicGate } from './speakerMic';
+import { checkOwnerPcm, fetchVoiceIdStatus } from './voiceCheck';
 import VoiceAssistantStatusChip from './VoiceAssistantStatusChip';
 import { vaLog, vaWarn } from './log';
 import {
@@ -31,14 +35,15 @@ import {
 } from '../constants/hotkeys';
 import {
   VOICE_ASSISTANT_SETTINGS_CHANGED,
+  VOICE_ASSISTANT_VOICE_ID_CHANGED,
   type VoiceAssistantSettings,
   type VoiceAssistantStatus,
 } from './types';
 
-/** Пауза после конца фразы перед запуском команды (меньше = быстрее). */
-const COMMAND_IDLE_MS = 550;
-const COMMAND_MAX_MS = 6000;
-const COMMAND_FINAL_MS = 120;
+/** Пауза после конца фразы перед запуском команды. Web Speech часто финализирует кусок фразы. */
+const COMMAND_IDLE_MS = 1200;
+const COMMAND_MAX_MS = 8000;
+const COMMAND_FINAL_MS = 1100;
 /** Игнор эха TTS сразу после старта озвучки */
 const BARGE_IN_GRACE_MS = 900;
 
@@ -89,6 +94,10 @@ export default function VoiceAssistantController() {
   const pendingHotkeyActivateRef = useRef(false);
   /** Пауза микрофона без выключения ассистента. */
   const micMutedRef = useRef(false);
+  const micGateRef = useRef<SpeakerMicGate | null>(null);
+  const voiceEnrolledRef = useRef(false);
+  const lastCommandRef = useRef('');
+  const speechQueueRef = useRef(Promise.resolve());
 
   settingsRef.current = settings;
   statusRef.current = status;
@@ -139,12 +148,27 @@ export default function VoiceAssistantController() {
         if (commandTimerRef.current) clearTimeout(commandTimerRef.current);
         commandTimerRef.current = setTimeout(() => {
           const buf = commandBufferRef.current.trim();
-          if (buf) void runCommandRef.current(buf);
-        }, 700);
+          if (!buf || looksLikeIncompleteVoiceCommand(buf)) return;
+          void runCommandRef.current(buf);
+        }, COMMAND_FINAL_MS);
       }
     },
     [publishStatus],
   );
+
+  const verifyOwnerVoice = useCallback(async (): Promise<boolean> => {
+    if (!voiceEnrolledRef.current) return true;
+    const gate = micGateRef.current;
+    if (!gate?.active) return true;
+    const { pcm, rate } = gate.recentPcm16(5);
+    if (pcm.length < 1600) return true;
+    const verdict = await checkOwnerPcm(pcm, rate);
+    if (!verdict.owner) {
+      vaLog('ignored_not_owner', { short: verdict.short });
+      return false;
+    }
+    return true;
+  }, []);
 
   const runCommand = useCallback(
     async (raw: string) => {
@@ -153,18 +177,26 @@ export default function VoiceAssistantController() {
       busyRef.current = true;
       clearCommandTimers();
       commandBufferRef.current = '';
+      lastCommandRef.current = text;
+      const ownerPromise = verifyOwnerVoice();
       publishStatus({ phase: 'executing', lastCommand: text, lastError: undefined, lastAnswer: undefined });
       vaLog('command', { text });
       appendVaHistory('user', text, 'question');
 
       const d = depsRef.current;
       const s = settingsRef.current;
+      const ignoreNotOwner = () => {
+        vaLog('command_ignored_not_owner', { text });
+        if (settingsRef.current.enabled) {
+          publishStatus({ phase: 'listening_wake', lastHeard: undefined, lastAnswer: undefined });
+        }
+      };
       try {
         // Локальный match — без сети (быстрые UI-команды)
         let intent = matchLocalIntent(text);
         let source: 'local' | 'remote' | 'ask' | null = intent ? 'local' : null;
-        // Remote parse только если локально не нашли (иначе +1–3с задержки)
-        if (!intent) {
+        // Remote parse только если фраза похожа на команду. Вопросы идут сразу в ask.
+        if (!intent && looksLikeVoiceCommand(text)) {
           const remote = await parseIntentRemote(text);
           if (remote && remote.id !== 'unknown') {
             intent = remote;
@@ -172,18 +204,19 @@ export default function VoiceAssistantController() {
           }
         }
 
-        // Свободный вопрос → streaming LLM + TTS по фразам
+        // Свободный вопрос → streaming LLM сразу, озвучка после проверки голоса
         if (!intent || intent.id === 'unknown') {
           vaLog('fallback_ask_live', { text });
           publishStatus({ phase: 'speaking', lastHeard: text });
           speakStartedAtRef.current = Date.now();
 
           if (sileroOkRef.current === null) {
-            const st = await fetchVaTtsStatus();
-            sileroOkRef.current = st.available;
-            publishStatus({
-              sileroBlocked: st.blocked,
-              ttsEngine: s.ttsEngine === 'silero' && st.available ? 'silero' : 'browser',
+            void fetchVaTtsStatus().then((st) => {
+              sileroOkRef.current = st.available;
+              publishStatus({
+                sileroBlocked: st.blocked,
+                ttsEngine: s.ttsEngine === 'silero' && st.available ? 'silero' : 'browser',
+              });
             });
           }
 
@@ -198,6 +231,7 @@ export default function VoiceAssistantController() {
               sileroAvailable: sileroOkRef.current !== false,
             },
             {
+              waitUntilSpeak: ownerPromise,
               onToken: (_chunk, full) => {
                 publishStatus({ lastAnswer: full, phase: 'speaking' });
                 speakStartedAtRef.current = speakStartedAtRef.current || Date.now();
@@ -213,8 +247,12 @@ export default function VoiceAssistantController() {
             },
           );
           liveAskRef.current = handle;
-          const answer = await handle.done;
+          const [isOwner, answer] = await Promise.all([ownerPromise, handle.done]);
           liveAskRef.current = null;
+          if (!isOwner) {
+            ignoreNotOwner();
+            return;
+          }
           if (answer) {
             vaLog('answer', { text, answer: answer.slice(0, 200) });
             publishStatus({ lastCommand: text, lastAnswer: answer });
@@ -226,6 +264,11 @@ export default function VoiceAssistantController() {
               await speakConfirmation(msg);
             }
           }
+          return;
+        }
+
+        if (!(await ownerPromise)) {
+          ignoreNotOwner();
           return;
         }
 
@@ -287,7 +330,7 @@ export default function VoiceAssistantController() {
         }
       }
     },
-    [clearCommandTimers, publishStatus],
+    [clearCommandTimers, publishStatus, verifyOwnerVoice],
   );
 
   const beginCapture = useCallback(
@@ -308,7 +351,8 @@ export default function VoiceAssistantController() {
       if (seed.trim()) {
         commandTimerRef.current = setTimeout(() => {
           const buf = commandBufferRef.current.trim();
-          if (buf) void runCommandRef.current(buf);
+          if (!buf || looksLikeIncompleteVoiceCommand(buf)) return;
+          void runCommandRef.current(buf);
         }, COMMAND_IDLE_MS);
       }
     },
@@ -324,6 +368,7 @@ export default function VoiceAssistantController() {
     commandBufferRef.current = '';
     srRef.current?.stop();
     whisperRef.current?.stop();
+    micGateRef.current?.stop();
     if (statusRef.current.phase === 'capturing_command') {
       busyRef.current = false;
     }
@@ -343,6 +388,8 @@ export default function VoiceAssistantController() {
     micMutedRef.current = false;
     publishStatus({ micMuted: false, phase: 'listening_wake', lastError: undefined });
     vaLog('mic_resumed');
+    if (!micGateRef.current) micGateRef.current = new SpeakerMicGate();
+    void micGateRef.current.start();
     if (srRef.current) {
       srRef.current.start();
       return;
@@ -389,75 +436,112 @@ export default function VoiceAssistantController() {
     }
   }, [pauseMicListening, resumeMicListening]);
 
-  const onSpeechText = useCallback(
-    (text: string, isFinal: boolean) => {
+  const handleSpeechText = useCallback(
+    async (text: string, isFinal: boolean) => {
       if (!settingsRef.current.enabled) return;
       if (micMutedRef.current) return;
 
-      const phase = statusRef.current.phase;
-      publishStatus({ lastHeard: text });
-
-      // Пока TTS играет — глушим mic (иначе эхо → barge-in → тишина)
-      if (isMicMutedForTts()) {
-        vaLog('heard_while_tts_muted', { text: text.slice(0, 80), isFinal });
-        return;
-      }
-
-      // Barge-in только после grace и если mic не muted; нужен явный final
-      if (
-        (phase === 'speaking' || phase === 'executing' || isLiveTtsSpeaking() || liveAskRef.current) &&
-        isFinal &&
-        text.trim().length >= 5
-      ) {
-        const sinceSpeak = Date.now() - (speakStartedAtRef.current || 0);
-        if (sinceSpeak > BARGE_IN_GRACE_MS) {
-          doBargeIn(text);
+      if (looksLikeNoiseTranscript(text)) {
+          vaLog('ignored_noise_text', { text: text.slice(0, 80), isFinal });
           return;
         }
-        vaLog('heard_during_grace', { text, isFinal });
-        return;
-      }
+        const gate = micGateRef.current;
+        if (gate?.active && !gate.hadRecentSpeech()) {
+          vaLog('ignored_noise_floor', { text: text.slice(0, 80), isFinal });
+          return;
+        }
 
-      if (busyRef.current && phase !== 'capturing_command') return;
+        const phase = statusRef.current.phase;
+        publishStatus({ lastHeard: text });
 
-      vaLog(isFinal ? 'heard_final' : 'heard', { text, phase });
+        // Пока TTS играет — глушим mic (иначе эхо → barge-in → тишина)
+        if (isMicMutedForTts()) {
+          vaLog('heard_while_tts_muted', { text: text.slice(0, 80), isFinal });
+          return;
+        }
 
-      if (phase === 'listening_wake' || phase === 'idle') {
-        const hit = detectWakeWord(text, settingsRef.current.wakeWord);
-        if (!hit.matched) {
-          if (isFinal) {
-            vaLog('waiting_wake', {
-              text,
-              wakeWord: settingsRef.current.wakeWord,
-            });
+        // Barge-in только когда уже звучит ответ. Пока LLM думает, хвост той же фразы
+        // нельзя считать новой командой.
+        if (isLiveTtsSpeaking() && isFinal && text.trim().length >= 5) {
+          const heardNorm = normalizeSpeechText(text);
+          const cmdNorm = normalizeSpeechText(lastCommandRef.current);
+          if (
+            cmdNorm &&
+            (heardNorm === cmdNorm || cmdNorm.includes(heardNorm) || heardNorm.includes(cmdNorm))
+          ) {
+            vaLog('ignored_command_echo', { text: text.slice(0, 80) });
+            return;
           }
+          const sinceSpeak = Date.now() - (speakStartedAtRef.current || 0);
+          if (sinceSpeak > BARGE_IN_GRACE_MS) {
+            if (!(await verifyOwnerVoice())) return;
+            doBargeIn(text);
+            return;
+          }
+          vaLog('heard_during_grace', { text, isFinal });
           return;
         }
-        if (hit.remainder) {
-          beginCaptureRef.current(hit.remainder);
-          if (isFinal) void runCommandRef.current(hit.remainder);
-          return;
-        }
-        beginCaptureRef.current('');
-        return;
-      }
 
-      if (phase === 'capturing_command') {
-        const hit = detectWakeWord(text, settingsRef.current.wakeWord);
-        const piece = hit.matched ? hit.remainder : text;
-        if (!piece.trim()) return;
-        commandBufferRef.current = piece.trim();
-        publishStatus({ lastHeard: commandBufferRef.current });
-        vaLog('capture_buffer', { text: commandBufferRef.current, isFinal });
-        if (commandTimerRef.current) clearTimeout(commandTimerRef.current);
-        commandTimerRef.current = setTimeout(() => {
-          const buf = commandBufferRef.current.trim();
-          if (buf) void runCommandRef.current(buf);
-        }, isFinal ? COMMAND_FINAL_MS : COMMAND_IDLE_MS);
-      }
+        if (
+          (phase === 'speaking' || phase === 'executing' || liveAskRef.current) &&
+          !isLiveTtsSpeaking()
+        ) {
+          vaLog('ignored_while_thinking', { text: text.slice(0, 80), isFinal });
+          return;
+        }
+
+        if (busyRef.current && phase !== 'capturing_command') return;
+
+        vaLog(isFinal ? 'heard_final' : 'heard', { text, phase });
+
+        if (phase === 'listening_wake' || phase === 'idle') {
+          const hit = detectWakeWord(text, settingsRef.current.wakeWord);
+          if (!hit.matched) {
+            if (isFinal) {
+              vaLog('waiting_wake', {
+                text,
+                wakeWord: settingsRef.current.wakeWord,
+              });
+            }
+            return;
+          }
+          if (!(await verifyOwnerVoice())) return;
+          if (hit.remainder) {
+            beginCaptureRef.current(hit.remainder);
+            return;
+          }
+          beginCaptureRef.current('');
+          return;
+        }
+
+        if (phase === 'capturing_command') {
+          const hit = detectWakeWord(text, settingsRef.current.wakeWord);
+          const piece = hit.matched ? hit.remainder : text;
+          if (!piece.trim()) return;
+          commandBufferRef.current = piece.trim();
+          publishStatus({ lastHeard: commandBufferRef.current });
+          vaLog('capture_buffer', { text: commandBufferRef.current, isFinal });
+          if (commandTimerRef.current) clearTimeout(commandTimerRef.current);
+          commandTimerRef.current = setTimeout(() => {
+            const buf = commandBufferRef.current.trim();
+            if (!buf) return;
+            // «открой» без объекта — ждём продолжение до COMMAND_MAX_MS.
+            if (looksLikeIncompleteVoiceCommand(buf)) {
+              vaLog('capture_wait_incomplete', { text: buf });
+              return;
+            }
+            void runCommandRef.current(buf);
+          }, isFinal ? COMMAND_FINAL_MS : COMMAND_IDLE_MS);
+        }
     },
-    [doBargeIn, publishStatus],
+    [doBargeIn, publishStatus, verifyOwnerVoice],
   );
+
+  const onSpeechText = useCallback((text: string, isFinal: boolean) => {
+    speechQueueRef.current = speechQueueRef.current
+      .then(() => handleSpeechText(text, isFinal))
+      .catch(() => undefined);
+  }, [handleSpeechText]);
 
   const onSpeechTextRef = useRef(onSpeechText);
   onSpeechTextRef.current = onSpeechText;
@@ -469,6 +553,8 @@ export default function VoiceAssistantController() {
     srRef.current = null;
     whisperRef.current?.stop();
     whisperRef.current = null;
+    micGateRef.current?.stop();
+    micGateRef.current = null;
     clearCommandTimers();
     stopVoiceAssistantSpeech();
     busyRef.current = false;
@@ -478,6 +564,16 @@ export default function VoiceAssistantController() {
     const onChange = () => setSettings(loadVoiceAssistantSettings());
     window.addEventListener(VOICE_ASSISTANT_SETTINGS_CHANGED, onChange);
     return () => window.removeEventListener(VOICE_ASSISTANT_SETTINGS_CHANGED, onChange);
+  }, []);
+
+  useEffect(() => {
+    const onVoiceId = () => {
+      void fetchVoiceIdStatus().then((st) => {
+        voiceEnrolledRef.current = st.enrolled;
+      });
+    };
+    window.addEventListener(VOICE_ASSISTANT_VOICE_ID_CHANGED, onVoiceId);
+    return () => window.removeEventListener(VOICE_ASSISTANT_VOICE_ID_CHANGED, onVoiceId);
   }, []);
 
   useEffect(() => {
@@ -494,6 +590,17 @@ export default function VoiceAssistantController() {
 
       await unlockAudioPlayback();
       if (cancelled) return;
+
+      const voiceStatus = await fetchVoiceIdStatus();
+      if (cancelled) return;
+      voiceEnrolledRef.current = voiceStatus.enrolled;
+      const gate = new SpeakerMicGate();
+      micGateRef.current = gate;
+      await gate.start();
+      if (cancelled) {
+        gate.stop();
+        return;
+      }
 
       const tts = await fetchVaTtsStatus();
       if (cancelled) return;
@@ -685,8 +792,11 @@ export default function VoiceAssistantController() {
         liveAskRef.current?.abort();
         srRef.current?.stop();
         whisperRef.current?.stop();
+        micGateRef.current?.stop();
       } else if (!micMutedRef.current) {
         vaLog('tab_visible_resume');
+        if (!micGateRef.current) micGateRef.current = new SpeakerMicGate();
+        void micGateRef.current.start();
         if (srRef.current) srRef.current.start();
         else if (whisperRef.current) void whisperRef.current.start();
       }

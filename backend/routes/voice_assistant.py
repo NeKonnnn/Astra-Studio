@@ -26,6 +26,7 @@ from backend.voice_assistant.schemas import (
     ParseIntentRequest,
     ParseIntentResponse,
 )
+from backend.voice_assistant import voice_id
 
 logger = get_logger(__name__)
 
@@ -76,6 +77,9 @@ async def ask_voice_assistant(
                 streaming=False,
                 model_path=model_path,
                 system_prompt=ASK_SYSTEM,
+                max_tokens=256,
+                enable_thinking=False,
+                service_call=True,
             ),
         )
         answer = (raw if isinstance(raw, str) else str(raw)).strip()
@@ -221,6 +225,99 @@ async def delete_voice_profile(user: Annotated[dict, Depends(get_current_user)])
             except OSError:
                 pass
     return {"ok": True, "exists": False}
+
+
+@router.get("/api/voice-assistant/voice-id")
+async def get_voice_id_status(user: Annotated[dict, Depends(get_current_user)]):
+    """Слепок голоса владельца: записан ли он и фразы для записи."""
+    uid = _user_id(user)
+    return {
+        "enrolled": voice_id.enrolled(uid),
+        "model_ready": voice_id.MODEL.exists(),
+        "lines": voice_id.LINES,
+        "threshold": voice_id.THRESHOLD,
+    }
+
+
+@router.post("/api/voice-assistant/voice-id")
+async def enroll_voice_id(
+    user: Annotated[dict, Depends(get_current_user)],
+    files: Annotated[list[UploadFile], File(...)],
+):
+    """Запомнить голос по трём WAV-записям (16-bit PCM)."""
+    uid = _user_id(user)
+    clips = []
+    for f in files[:5]:
+        raw = await f.read()
+        if len(raw) > 5_000_000:
+            raise HTTPException(status_code=413, detail="Запись слишком длинная")
+        try:
+            clips.append(voice_id.decode_wav_bytes(raw))
+        except Exception as e:
+            raise HTTPException(status_code=400, detail="Нужны WAV-записи 16-bit") from e
+    short = sum(len(c) < voice_id.SR * 1.5 for c in clips)
+    if len(clips) < 3 or short:
+        raise HTTPException(
+            status_code=400,
+            detail="Нужны 3 записи не короче 1,5 секунды каждая",
+        )
+    if not await asyncio.to_thread(voice_id.ensure_model):
+        raise HTTPException(status_code=503, detail="Модель голоса недоступна")
+    await asyncio.to_thread(voice_id.enroll, uid, clips)
+    logger.info("[VA] voice-id enrolled user=%s clips=%d", uid, len(clips))
+    return {"enrolled": True}
+
+
+@router.post("/api/voice-assistant/voice-id/check")
+async def check_voice_id(
+    request: Request,
+    user: Annotated[dict, Depends(get_current_user)],
+    rate: int = 16000,
+):
+    """Это голос владельца? Тело: сырой 16-bit mono PCM на частоте `rate`."""
+    uid = _user_id(user)
+    if not voice_id.active(uid):
+        return {"owner": True, "score": None, "enrolled": voice_id.enrolled(uid)}
+    if not 8000 <= rate <= 96000:
+        raise HTTPException(status_code=400, detail="Частота должна быть от 8000 до 96000 Гц")
+
+    max_bytes = rate * 2 * 30
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > max_bytes:
+                raise HTTPException(status_code=413, detail="Клип слишком длинный")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Некорректный Content-Length") from None
+
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > max_bytes:
+            raise HTTPException(status_code=413, detail="Клип слишком длинный")
+        body.extend(chunk)
+
+    clip = voice_id.pcm16_bytes_to_float(bytes(body), rate)
+    try:
+        score = await asyncio.to_thread(voice_id.score, uid, clip)
+    except Exception:
+        logger.warning("[VA] voice-id check failed", exc_info=True)
+        score = None
+    owner = score is None or score >= voice_id.THRESHOLD
+    logger.info(
+        "[VA] voice-id check user=%s %.1fs score=%s owner=%s",
+        uid,
+        len(clip) / voice_id.SR,
+        score,
+        owner,
+    )
+    return {"owner": owner, "score": score, "enrolled": True, "too_short": score is None}
+
+
+@router.delete("/api/voice-assistant/voice-id")
+async def forget_voice_id(user: Annotated[dict, Depends(get_current_user)]):
+    uid = _user_id(user)
+    forgotten = voice_id.forget(uid)
+    return {"enrolled": False, "forgotten": forgotten}
 
 
 @router.post("/api/voice-assistant/omnivoice/synthesize")

@@ -25,6 +25,7 @@ let queue: QueueItem[] = [];
 let pumping = false;
 let micMutedUntil = 0;
 const audioCache = new Map<string, string>();
+const inflightClips = new Map<string, Promise<string | null>>();
 let audioUnlocked = false;
 
 type MicMuteListener = (muted: boolean) => void;
@@ -82,6 +83,7 @@ export function bargeInStopAll(): void {
   queue = [];
   pumping = false;
   speaking = false;
+  inflightClips.clear();
   if (currentAudio) {
     currentAudio.pause();
     currentAudio.src = '';
@@ -185,31 +187,37 @@ async function speakBrowser(text: string): Promise<void> {
       vaWarn('tts_browser_error', { error: String((ev as SpeechSynthesisErrorEvent).error || 'error') });
       resolve();
     };
-    window.speechSynthesis.cancel();
+    if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+      window.speechSynthesis.cancel();
+    }
     window.speechSynthesis.speak(utter);
   });
+}
+
+async function fetchOmnivoiceUrl(text: string): Promise<string | null> {
+  const form = new FormData();
+  form.append('text', text);
+  const resp = await authFetch(getApiUrl(API_ENDPOINTS.VOICE_ASSISTANT_OMNIVOICE_SYNTH), {
+    method: 'POST',
+    body: form,
+  });
+  if (!resp.ok) {
+    vaWarn('tts_omnivoice_fail', { status: resp.status });
+    return null;
+  }
+  const blob = await resp.blob();
+  if (!blob.size) return null;
+  return URL.createObjectURL(blob);
 }
 
 async function speakOmnivoice(text: string): Promise<void> {
   if (aborted || !text.trim()) return;
   try {
-    const form = new FormData();
-    form.append('text', text);
-    const resp = await authFetch(getApiUrl(API_ENDPOINTS.VOICE_ASSISTANT_OMNIVOICE_SYNTH), {
-      method: 'POST',
-      body: form,
-    });
-    if (!resp.ok) {
-      vaWarn('tts_omnivoice_fail', { status: resp.status });
+    const url = await takeClip(`o:${text}`, () => fetchOmnivoiceUrl(text));
+    if (!url) {
       await speakBrowser(text);
       return;
     }
-    const blob = await resp.blob();
-    if (!blob.size) {
-      await speakBrowser(text);
-      return;
-    }
-    const url = URL.createObjectURL(blob);
     setMicMuted(Math.max(2000, text.length * 70));
     await new Promise<void>((resolve) => {
       const audio = new Audio(url);
@@ -243,47 +251,87 @@ async function speakOmnivoice(text: string): Promise<void> {
   }
 }
 
-async function speakSilero(text: string, opts?: TtsVoiceOpts): Promise<void> {
-  if (aborted || !text.trim()) return;
+function sileroCacheKey(text: string, opts?: TtsVoiceOpts): string {
+  const settings = loadVoiceAssistantSettings();
+  const voice_speaker = opts?.voice_speaker || settings.voiceSpeaker || 'baya';
+  const speech_rate = optsRate(opts?.speech_rate ?? settings.speechRate);
+  return `${voice_speaker}|${speech_rate}|${text}`;
+}
+
+async function fetchSileroUrl(text: string, opts?: TtsVoiceOpts): Promise<string | null> {
   const settings = loadVoiceAssistantSettings();
   const voice_id = opts?.voice_id || settings.voiceId || 'ru';
   const voice_speaker = opts?.voice_speaker || settings.voiceSpeaker || 'baya';
   const speech_rate = optsRate(opts?.speech_rate ?? settings.speechRate);
-  const cacheKey = `${voice_speaker}|${speech_rate}|${text}`;
+  const cacheKey = sileroCacheKey(text, opts);
+  const cached = audioCache.get(cacheKey);
+  if (cached) return cached;
+  const resp = await authFetch(getApiUrl(API_ENDPOINTS.VOICE_SYNTHESIZE), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, voice_id, voice_speaker, speech_rate }),
+  });
+  if (!resp.ok) {
+    vaWarn('tts_silero_fail', { status: resp.status });
+    return null;
+  }
+  const blob = await resp.blob();
+  if (!blob.size) return null;
+  const url = URL.createObjectURL(blob);
+  if (audioCache.size > 40) {
+    const first = audioCache.keys().next().value;
+    if (first) {
+      URL.revokeObjectURL(audioCache.get(first)!);
+      audioCache.delete(first);
+    }
+  }
+  audioCache.set(cacheKey, url);
+  return url;
+}
+
+async function takeClip(key: string, loader: () => Promise<string | null>): Promise<string | null> {
+  const pending = inflightClips.get(key);
+  if (pending) {
+    inflightClips.delete(key);
+    return pending;
+  }
+  return loader();
+}
+
+function prefetchNextClip(opts?: TtsVoiceOpts): void {
+  if (aborted || !queue.length) return;
+  const engine = resolveEngine(opts);
+  if (engine === 'browser') return;
+  const next = queue[0]?.text;
+  if (!next) return;
+  const key = engine === 'omnivoice' ? `o:${next}` : `s:${sileroCacheKey(next, opts)}`;
+  if (inflightClips.has(key)) return;
+  const loader =
+    engine === 'omnivoice' ? () => fetchOmnivoiceUrl(next) : () => fetchSileroUrl(next, opts);
+  const pending = loader().catch((e) => {
+    vaWarn('tts_prefetch_fail', { error: e instanceof Error ? e.message : String(e) });
+    return null;
+  });
+  inflightClips.set(key, pending);
+}
+
+async function speakSilero(text: string, opts?: TtsVoiceOpts): Promise<void> {
+  if (aborted || !text.trim()) return;
+  const cacheKey = sileroCacheKey(text, opts);
 
   try {
-    let url = audioCache.get(cacheKey);
+    let url = audioCache.get(cacheKey) || null;
+    if (!url) url = await takeClip(`s:${cacheKey}`, () => fetchSileroUrl(text, opts));
     if (!url) {
-      const resp = await authFetch(getApiUrl(API_ENDPOINTS.VOICE_SYNTHESIZE), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, voice_id, voice_speaker, speech_rate }),
-      });
-      if (!resp.ok) {
-        vaWarn('tts_silero_fail', { status: resp.status });
-        await speakBrowser(text);
-        return;
-      }
-      const blob = await resp.blob();
-      if (!blob.size) {
-        await speakBrowser(text);
-        return;
-      }
-      url = URL.createObjectURL(blob);
-      if (audioCache.size > 40) {
-        const first = audioCache.keys().next().value;
-        if (first) {
-          URL.revokeObjectURL(audioCache.get(first)!);
-          audioCache.delete(first);
-        }
-      }
-      audioCache.set(cacheKey, url);
+      await speakBrowser(text);
+      return;
     }
+    const clipUrl = url;
     if (aborted) return;
 
     setMicMuted(Math.max(2000, text.length * 70));
     await new Promise<void>((resolve) => {
-      const audio = new Audio(url);
+      const audio = new Audio(clipUrl);
       currentAudio = audio;
       speaking = true;
       vaLog('tts_silero_play', { text: text.slice(0, 120) });
@@ -320,6 +368,7 @@ async function pump(opts?: TtsVoiceOpts): Promise<void> {
     while (queue.length && !aborted) {
       const item = queue.shift()!;
       vaLog('tts_chunk', { engine, text: item.text.slice(0, 120) });
+      prefetchNextClip(opts);
       if (engine === 'omnivoice') await speakOmnivoice(item.text);
       else if (engine === 'silero') await speakSilero(item.text, opts);
       else await speakBrowser(item.text);

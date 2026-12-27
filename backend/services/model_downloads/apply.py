@@ -60,7 +60,7 @@ async def _apply_load_llm(local_name: Optional[str]) -> Dict[str, Any]:
 
     # Предпочитаем local/<stem>
     model_path = f"local/{name}"
-    registry = get_registry()
+    registry = await get_registry()
     provider, model_id = registry.resolve(model_path)
     ok = await provider.ensure_model_loaded(model_id)
     if ok:

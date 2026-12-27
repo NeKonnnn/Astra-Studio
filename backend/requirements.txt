@@ -63,6 +63,8 @@ minio>=7.2.0
 # Научные библиотеки
 numpy>=1.24.3,<2.0.0
 scipy>=1.10.0
+# Speaker embedding для «слушать только мой голос» (WeSpeaker ONNX)
+onnxruntime>=1.16.0
 
 # Аутентификация
 python-jose[cryptography]>=3.3.0
