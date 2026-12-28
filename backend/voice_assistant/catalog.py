@@ -11,7 +11,7 @@ INTENT_DESCRIPTIONS: Dict[str, str] = {
     "deleteChat": "Удалить текущий чат",
     "openSettings": "Открыть настройки (params.section: general|profile|interface|chats|models|rag|transcription|voiceAssistant|about)",
     "openTools": "Открыть меню Инструменты",
-    "openToolsPanel": "Открыть раздел инструментов (params.panel: agents|artifacts|skills|knowledge-bases|mcp|coding|generation|model-mode)",
+    "openToolsPanel": "Открыть раздел инструментов (params.panel: agents|artifacts|skills|knowledge-bases|mcp|coding|generation|voice-assistant|model-mode)",
     "openAgentConstructor": "Открыть конструктор агента",
     "openTranscription": "Открыть транскрибатор",
     "openSkills": "Открыть редактор skills",
@@ -99,6 +99,8 @@ def _tools_panel(text: str) -> str:
         return "coding"
     if "генерац" in text:
         return "generation"
+    if "голосов" in text or "помощник" in text or "ассистент" in text:
+        return "voice-assistant"
     if "режим модели" in text or "model mode" in text or "мышлен" in text:
         return "model-mode"
     if "агент" in text:

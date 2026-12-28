@@ -14,6 +14,7 @@ export type VoiceGearPanel =
   | 'mcp'
   | 'coding'
   | 'generation'
+  | 'voice-assistant'
   | 'model-mode';
 
 export type VoiceSettingsSection =

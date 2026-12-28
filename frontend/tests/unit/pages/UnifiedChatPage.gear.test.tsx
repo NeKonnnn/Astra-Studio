@@ -37,7 +37,7 @@ describe('UnifiedChatPage: меню «Инструменты»', () => {
     renderPage();
     expect(screen.queryByText('Агенты')).toBeNull();
     openMenu();
-    for (const label of ['Агенты', 'Артефакты', 'Skills', 'MCP', 'Базы знаний', 'Режим модели']) {
+    for (const label of ['Агенты', 'Артефакты', 'Skills', 'MCP', 'Базы знаний', 'Голосовой помощник', 'Режим модели']) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }
     expect(screen.queryByTestId('gear-agents')).toBeNull();
@@ -70,6 +70,7 @@ describe('UnifiedChatPage: меню «Инструменты»', () => {
     ['Skills', 'gear-skills'],
     ['Базы знаний', 'gear-kb'],
     ['MCP', 'gear-mcp'],
+    ['Голосовой помощник', 'gear-voice-assistant'],
   ])('пункт «%s» раскрывает правую панель и сворачивает её повторным кликом', (label, testId) => {
     renderPage();
     openMenu();

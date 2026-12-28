@@ -131,6 +131,8 @@
         { "text": "открой генерацию", "params": { "panel": "generation" } },
         { "text": "открой режим генерации", "params": { "panel": "generation" } },
         { "text": "открой режим модели", "params": { "panel": "model-mode" } },
+        { "text": "открой голосового помощника", "params": { "panel": "voice-assistant" } },
+        { "text": "открой голосовой помощник", "params": { "panel": "voice-assistant" } },
         { "text": "открой инструменты агентов", "params": { "panel": "agents" } },
         { "text": "открой инструменты навыков", "params": { "panel": "skills" } }
       ]

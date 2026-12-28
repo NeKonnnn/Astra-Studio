@@ -213,6 +213,7 @@ const GEAR_PANEL_LABELS: Record<VoiceGearPanel, string> = {
   mcp: 'MCP',
   coding: 'Coding',
   generation: 'Режим генерации',
+  'voice-assistant': 'Голосовой помощник',
   'model-mode': 'Режим модели',
 };
 

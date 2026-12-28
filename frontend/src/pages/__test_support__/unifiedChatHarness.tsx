@@ -532,6 +532,10 @@ jest.mock('../../components/ChatGearGenerationPanel', () => ({
   __esModule: true,
   default: (p: any) => <div data-testid="gear-generation" data-chat={p.chatId} />,
 }));
+jest.mock('../../components/ChatGearVoiceAssistantPanel', () => ({
+  __esModule: true,
+  default: () => <div data-testid="gear-voice-assistant" />,
+}));
 jest.mock('../../components/ChatGearCodingPanel', () => ({
   __esModule: true,
   default: (p: any) => <div data-testid="gear-coding" data-chat={p.chatId} />,

@@ -42,6 +42,7 @@ import {
   Upload as UploadIcon,
   Code as GearMenuCodingIcon,
   ImageOutlined as GearMenuImageGenIcon,
+  HeadsetMic as GearMenuVoiceAssistantIcon,
   ChevronLeft as ChevronLeftIcon,
   ChevronRight as ChevronRightIcon,
   Add as AddIcon,
@@ -133,6 +134,9 @@ import ChatGearMcpPanel from '../components/ChatGearMcpPanel';
 import ChatGearIntegrationsPanel from '../components/ChatGearIntegrationsPanel';
 import ChatGearCodingPanel from '../components/ChatGearCodingPanel';
 import ChatGearGenerationPanel from '../components/ChatGearGenerationPanel';
+import ChatGearVoiceAssistantPanel from '../components/ChatGearVoiceAssistantPanel';
+import { loadVoiceAssistantSettings } from '../voiceAssistant/settings';
+import { VOICE_ASSISTANT_SETTINGS_CHANGED } from '../voiceAssistant/types';
 import { GearMenuIntegrationsIcon } from '../integrations/IntegrationIcons';
 import type { IntegrationId } from '../integrations/catalog';
 import {
@@ -1902,7 +1906,7 @@ export default function UnifiedChatPage({
   const [anchorEl, setAnchorEl] = useState<null | HTMLElement>(null);
   /** Раскрытый подпункт меню «Инструменты» (колонка справа). */
   const [gearToolsPanel, setGearToolsPanel] = useState<
-    'main' | 'agents' | 'artifacts' | 'skills' | 'knowledge-bases' | 'mcp' | 'integrations' | 'coding' | 'generation' | 'model-mode'
+    'main' | 'agents' | 'artifacts' | 'skills' | 'knowledge-bases' | 'mcp' | 'integrations' | 'coding' | 'generation' | 'voice-assistant' | 'model-mode'
   >('main');
   const gearSubPanelOpen =
     gearToolsPanel === 'agents'
@@ -1913,7 +1917,8 @@ export default function UnifiedChatPage({
     || gearToolsPanel === 'mcp'
     || gearToolsPanel === 'integrations'
     || gearToolsPanel === 'coding'
-    || gearToolsPanel === 'generation';
+    || gearToolsPanel === 'generation'
+    || gearToolsPanel === 'voice-assistant';
   const [modelThinkingMode, setModelThinkingMode] = useState<ModelThinkingMode>(() => {
     const saved = (localStorage.getItem(MODEL_THINKING_MODE_STORAGE_KEY) || 'fast') as ModelThinkingMode;
     return saved === 'auto' || saved === 'thinking' || saved === 'fast' ? saved : 'fast';
@@ -2713,6 +2718,7 @@ export default function UnifiedChatPage({
   const [videoGenModeOn, setVideoGenModeOn] = useState(() => isVideoGenerationModeEnabled(currentChat?.id));
   const generationModeOn = imageGenModeOn || videoGenModeOn;
   const [codingModeOn, setCodingModeOn] = useState(() => isCodingModeEnabled(currentChat?.id));
+  const [voiceAssistantOn, setVoiceAssistantOn] = useState(() => loadVoiceAssistantSettings().enabled);
 
   useEffect(() => {
     setImageGenModeOn(isImageGenerationModeEnabled(currentChat?.id));
@@ -2744,6 +2750,12 @@ export default function UnifiedChatPage({
       window.removeEventListener('storage', sync);
     };
   }, [currentChat?.id]);
+
+  useEffect(() => {
+    const sync = () => setVoiceAssistantOn(loadVoiceAssistantSettings().enabled);
+    window.addEventListener(VOICE_ASSISTANT_SETTINGS_CHANGED, sync);
+    return () => window.removeEventListener(VOICE_ASSISTANT_SETTINGS_CHANGED, sync);
+  }, []);
 
   // Coding mode → сразу показать дерево workspace (как sidebar в Cursor).
   useEffect(() => {
@@ -6291,7 +6303,7 @@ export default function UnifiedChatPage({
                        gearToolsPaperHeightPx < CHAT_GEAR_MENU_PAPER_MAX_HEIGHT_PX ? 'auto' : 'hidden',
                    }
                  : { maxHeight: CHAT_GEAR_MENU_PAPER_MAX_HEIGHT, overflowY: 'auto' }),
-                ...((gearToolsPanel === 'agents' || gearToolsPanel === 'artifacts' || gearToolsPanel === 'skills' || gearToolsPanel === 'knowledge-bases' || gearToolsPanel === 'model-mode' || gearToolsPanel === 'mcp' || gearToolsPanel === 'integrations' || gearToolsPanel === 'coding' || gearToolsPanel === 'generation')
+                ...((gearToolsPanel === 'agents' || gearToolsPanel === 'artifacts' || gearToolsPanel === 'skills' || gearToolsPanel === 'knowledge-bases' || gearToolsPanel === 'model-mode' || gearToolsPanel === 'mcp' || gearToolsPanel === 'integrations' || gearToolsPanel === 'coding' || gearToolsPanel === 'generation' || gearToolsPanel === 'voice-assistant')
                 ? CHAT_GEAR_SCROLL_AREA_NO_VISIBLE_SCROLLBAR_SX
                 : {}),
              },
@@ -6303,15 +6315,15 @@ export default function UnifiedChatPage({
              display: 'flex',
              flexDirection: 'row',
              alignItems: 'stretch',
-            gap: gearToolsPanel === 'agents' || gearToolsPanel === 'artifacts' || gearToolsPanel === 'skills' || gearToolsPanel === 'knowledge-bases' || gearToolsPanel === 'model-mode' || gearToolsPanel === 'mcp' || gearToolsPanel === 'integrations' || gearToolsPanel === 'coding' || gearToolsPanel === 'generation' ? `${CHAT_GEAR_MENU_PANELS_GAP_PX}px` : 0,
+            gap: gearToolsPanel === 'agents' || gearToolsPanel === 'artifacts' || gearToolsPanel === 'skills' || gearToolsPanel === 'knowledge-bases' || gearToolsPanel === 'model-mode' || gearToolsPanel === 'mcp' || gearToolsPanel === 'integrations' || gearToolsPanel === 'coding' || gearToolsPanel === 'generation' || gearToolsPanel === 'voice-assistant' ? `${CHAT_GEAR_MENU_PANELS_GAP_PX}px` : 0,
              width:
-             (gearToolsPanel === 'agents' || gearToolsPanel === 'artifacts' || gearToolsPanel === 'skills' || gearToolsPanel === 'knowledge-bases' || gearToolsPanel === 'model-mode' || gearToolsPanel === 'mcp' || gearToolsPanel === 'integrations' || gearToolsPanel === 'coding' || gearToolsPanel === 'generation') && gearToolsMenuWidthPx != null
+             (gearToolsPanel === 'agents' || gearToolsPanel === 'artifacts' || gearToolsPanel === 'skills' || gearToolsPanel === 'knowledge-bases' || gearToolsPanel === 'model-mode' || gearToolsPanel === 'mcp' || gearToolsPanel === 'integrations' || gearToolsPanel === 'coding' || gearToolsPanel === 'generation' || gearToolsPanel === 'voice-assistant') && gearToolsMenuWidthPx != null
                  ? `${gearToolsMenuWidthPx}px`
-                : gearToolsPanel === 'agents' || gearToolsPanel === 'artifacts' || gearToolsPanel === 'skills' || gearToolsPanel === 'knowledge-bases' || gearToolsPanel === 'model-mode' || gearToolsPanel === 'mcp' || gearToolsPanel === 'integrations' || gearToolsPanel === 'coding' || gearToolsPanel === 'generation'
+                : gearToolsPanel === 'agents' || gearToolsPanel === 'artifacts' || gearToolsPanel === 'skills' || gearToolsPanel === 'knowledge-bases' || gearToolsPanel === 'model-mode' || gearToolsPanel === 'mcp' || gearToolsPanel === 'integrations' || gearToolsPanel === 'coding' || gearToolsPanel === 'generation' || gearToolsPanel === 'voice-assistant'
                    ? CHAT_GEAR_MENU_EXPANDED_WIDTH_PX
                    : CHAT_GEAR_MENU_PANEL_WIDTH_PX,
              maxWidth:
-             (gearToolsPanel === 'agents' || gearToolsPanel === 'artifacts' || gearToolsPanel === 'skills' || gearToolsPanel === 'knowledge-bases' || gearToolsPanel === 'model-mode' || gearToolsPanel === 'mcp' || gearToolsPanel === 'integrations' || gearToolsPanel === 'coding' || gearToolsPanel === 'generation') && gearToolsMenuWidthPx != null
+             (gearToolsPanel === 'agents' || gearToolsPanel === 'artifacts' || gearToolsPanel === 'skills' || gearToolsPanel === 'knowledge-bases' || gearToolsPanel === 'model-mode' || gearToolsPanel === 'mcp' || gearToolsPanel === 'integrations' || gearToolsPanel === 'coding' || gearToolsPanel === 'generation' || gearToolsPanel === 'voice-assistant') && gearToolsMenuWidthPx != null
                  ? `${gearToolsMenuWidthPx}px`
                  : 'min(96vw, 580px)',
              minHeight: gearToolsPaperHeightPx != null ? `${gearToolsPaperHeightPx}px` : undefined,
@@ -6325,7 +6337,7 @@ export default function UnifiedChatPage({
              sx={{
                ...dropdownPanelSx,
                width:
-               gearToolsPanel === 'agents' || gearToolsPanel === 'artifacts' || gearToolsPanel === 'skills' || gearToolsPanel === 'knowledge-bases' || gearToolsPanel === 'model-mode' || gearToolsPanel === 'mcp' || gearToolsPanel === 'integrations' || gearToolsPanel === 'coding' || gearToolsPanel === 'generation'
+               gearToolsPanel === 'agents' || gearToolsPanel === 'artifacts' || gearToolsPanel === 'skills' || gearToolsPanel === 'knowledge-bases' || gearToolsPanel === 'model-mode' || gearToolsPanel === 'mcp' || gearToolsPanel === 'integrations' || gearToolsPanel === 'coding' || gearToolsPanel === 'generation' || gearToolsPanel === 'voice-assistant'
                   ? CHAT_GEAR_MENU_LEFT_RAIL_WIDTH_PX
                   : '100%',
                flexShrink: 0,
@@ -6592,6 +6604,36 @@ export default function UnifiedChatPage({
               />
             </Box>
             <Box
+              onClick={() => setGearToolsPanel((p) => (p === 'voice-assistant' ? 'main' : 'voice-assistant'))}
+              sx={{
+                ...dropdownItemSx,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 1,
+                color: isDarkMode ? 'white' : '#333',
+                bgcolor:
+                  gearToolsPanel === 'voice-assistant' || voiceAssistantOn
+                    ? isDarkMode
+                      ? DROPDOWN_ITEM_HOVER_BG_DARK
+                      : DROPDOWN_ITEM_HOVER_BG_LIGHT
+                    : 'transparent',
+              }}
+            >
+              <GearMenuVoiceAssistantIcon
+                sx={{ fontSize: 18, color: isDarkMode ? 'rgba(255,255,255,0.7)' : 'rgba(0,0,0,0.6)', flexShrink: 0 }}
+              />
+              <Typography sx={{ flex: 1, minWidth: 0, fontSize: MENU_ACTION_TEXT_SIZE, whiteSpace: 'nowrap' }}>
+                Голосовой помощник
+              </Typography>
+              <ChevronRightIcon
+                sx={{
+                  ...DROPDOWN_CHEVRON_SX,
+                  flexShrink: 0,
+                  transform: gearToolsPanel === 'voice-assistant' ? 'rotate(90deg)' : 'none',
+                }}
+              />
+            </Box>
+            <Box
               onClick={() => setGearToolsPanel((p) => (p === 'model-mode' ? 'main' : 'model-mode'))}
               sx={{
                 ...dropdownItemSx,
@@ -6622,7 +6664,7 @@ export default function UnifiedChatPage({
               />
             </Box>
            </Box>
-          {gearToolsPanel === 'agents' || gearToolsPanel === 'artifacts' || gearToolsPanel === 'skills' || gearToolsPanel === 'knowledge-bases' || gearToolsPanel === 'model-mode' || gearToolsPanel === 'mcp' || gearToolsPanel === 'integrations' || gearToolsPanel === 'coding' || gearToolsPanel === 'generation' ? (
+          {gearToolsPanel === 'agents' || gearToolsPanel === 'artifacts' || gearToolsPanel === 'skills' || gearToolsPanel === 'knowledge-bases' || gearToolsPanel === 'model-mode' || gearToolsPanel === 'mcp' || gearToolsPanel === 'integrations' || gearToolsPanel === 'coding' || gearToolsPanel === 'generation' || gearToolsPanel === 'voice-assistant' ? (
              <Box
                sx={{
                  ...dropdownPanelSx,
@@ -6660,6 +6702,8 @@ export default function UnifiedChatPage({
                 />
               ) : gearToolsPanel === 'generation' ? (
                 <ChatGearGenerationPanel isDarkMode={isDarkMode} chatId={currentChat?.id} />
+              ) : gearToolsPanel === 'voice-assistant' ? (
+                <ChatGearVoiceAssistantPanel isDarkMode={isDarkMode} />
               ) : (
                 <Box sx={{ p: 1, display: 'flex', flexDirection: 'column', gap: 0.5, overflowY: 'auto' }}>
                   {([

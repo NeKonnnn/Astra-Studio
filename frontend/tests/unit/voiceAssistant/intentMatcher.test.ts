@@ -21,6 +21,7 @@ describe('matchLocalIntent gallery navigation', () => {
   it('keeps tools-panel commands separate from the gallery', () => {
     expect(matchLocalIntent('открой навыки')?.id).toBe('openToolsPanel');
     expect(matchLocalIntent('открой базы знаний')?.id).toBe('openToolsPanel');
+    expect(matchLocalIntent('открой голосового помощника')?.params?.panel).toBe('voice-assistant');
   });
 
   it('understands synonyms, fillers and small recognition errors', () => {
