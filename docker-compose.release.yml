@@ -10,6 +10,7 @@
 #
 # ASTRA_HOST_ROOT_ON_HOST — абсолютный путь к install dir на хосте
 # (нужен Docker Engine для bind в helper-контейнер обновлений).
+# Windows: D:/AstraStudio; helper сам переведёт его в Linux-путь демона.
 
 services:
   # ASTRA_LLM_VARIANT=cuda|cpu (install.sh выставляет по автодетекту)
@@ -43,6 +44,9 @@ services:
       - ASTRA_VERSION=${ASTRA_VERSION:-latest}
       - ASTRA_GITHUB_REPO=${ASTRA_GITHUB_REPO:-NeKonnnn/Astra-Studio}
       - ASTRA_GITHUB_REF=${ASTRA_GITHUB_REF:-main}
+      - ASTRA_UPDATE_NOTIFY_ENABLED=${ASTRA_UPDATE_NOTIFY_ENABLED:-true}
+      - ASTRA_UPDATE_CHECK_INTERVAL_SEC=${ASTRA_UPDATE_CHECK_INTERVAL_SEC:-900}
+      - ASTRA_UPDATE_CHECK_TTL_SEC=${ASTRA_UPDATE_CHECK_TTL_SEC:-600}
       - ASTRA_PROFILE=${ASTRA_PROFILE:-full}
       - ASTRA_LLM_VARIANT=${ASTRA_LLM_VARIANT:-cuda}
     volumes:

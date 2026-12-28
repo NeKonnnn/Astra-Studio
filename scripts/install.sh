@@ -336,6 +336,17 @@ step "Starting services (profile=$ASTRA_PROFILE)"
 # shellcheck disable=SC2086
 $COMPOSE $COMPOSE_FILES $PROFILE_ARGS up -d
 ok "Containers started"
+mkdir -p data
+python3 - <<PY || true
+import json
+from pathlib import Path
+files = """$COMPOSE_FILES""".replace("-f", " ").split()
+profiles = """$PROFILE_ARGS""".replace("--profile", " ").split()
+Path("data/astra-launch.json").write_text(
+    json.dumps({"compose_files": files, "profiles": profiles, "project": ""}, indent=2) + "\n",
+    encoding="utf-8",
+)
+PY
 
 step "Waiting for backend"
 _i=0
@@ -359,7 +370,13 @@ printf "\n"
 printf "%sNext:%s download models in UI (Settings → Загрузка моделей) or place GGUF under models/llm/\n" "$C_DIM" "$C_RST"
 printf "%sLogs:%s  cd %s && %s %s %s logs -f astrachat-backend\n" \
   "$C_DIM" "$C_RST" "$ASTRA_HOME" "$COMPOSE" "$COMPOSE_FILES" "$PROFILE_ARGS"
+printf "%sStart:%s Desktop / applications shortcut AstraStudio\n" "$C_DIM" "$C_RST"
 printf "%s\n" "$RULE"
+
+chmod +x "$ASTRA_HOME/scripts/start.sh" "$ASTRA_HOME/scripts/install-shortcut.sh" 2>/dev/null || true
+if [ -f "$ASTRA_HOME/scripts/install-shortcut.sh" ]; then
+  sh "$ASTRA_HOME/scripts/install-shortcut.sh" || warn "Could not create desktop shortcut"
+fi
 
 }
 

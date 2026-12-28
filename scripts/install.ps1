@@ -654,6 +654,42 @@ if ($LASTEXITCODE -ne 0) { Write-Die "docker compose up failed" }
 
 Write-Ok "Containers started"
 
+try {
+
+  $launchFiles = @()
+
+  foreach ($item in $ComposeFiles) {
+
+    if ($item -ne "-f") { $launchFiles += $item }
+
+  }
+
+  $launchProfiles = @()
+
+  if ($ProfileArgs -contains "speech") { $launchProfiles += "speech" }
+
+  if ($ProfileArgs -contains "vision") { $launchProfiles += "vision" }
+
+  $launchDir = Join-Path $AstraHome "data"
+
+  New-Item -ItemType Directory -Force -Path $launchDir | Out-Null
+
+  @{
+
+    compose_files = $launchFiles
+
+    profiles = $launchProfiles
+
+    project = ""
+
+  } | ConvertTo-Json | Set-Content -Path (Join-Path $launchDir "astra-launch.json") -Encoding UTF8
+
+} catch {
+
+  Write-Warn "Could not save launcher config: $($_.Exception.Message)"
+
+}
+
 
 
 Write-Step "Waiting for backend"
@@ -706,5 +742,17 @@ Write-Host "Next: download models in UI (Settings → Загрузка моде�
 
 Write-Host "Logs:  cd `"$AstraHome`"; docker compose $($ComposeFiles -join ' ') $($ProfileArgs -join ' ') logs -f astrachat-backend"
 
+Write-Host "Start: Desktop / Start Menu shortcut AstraStudio"
+
 Write-Host ("-" * 52)
+
+try {
+
+  & (Join-Path $AstraHome "scripts\install-shortcut.ps1") -AstraRoot $AstraHome
+
+} catch {
+
+  Write-Warn "Could not create desktop shortcut: $($_.Exception.Message)"
+
+}
 
