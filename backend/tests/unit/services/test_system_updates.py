@@ -99,3 +99,50 @@ async def test_cached_payload_recomputes_local_version(monkeypatch):
     data = await su.fetch_remote_version(force=False)
     assert data["local_version"] == "2.3.0"
     assert data["update_available"] is False
+
+
+def test_windows_daemon_path_candidates_cover_docker_desktop_aliases():
+    got = su.windows_daemon_path_candidates(r"D:\AstraStudio")
+    assert got[0] == "/host_mnt/d/AstraStudio"
+    assert "/run/desktop/mnt/host/d/AstraStudio" in got
+    assert "/mnt/host/d/AstraStudio" in got
+    assert "/d/AstraStudio" in got
+    assert "/host_mnt/d/astrastudio" in got
+
+
+def test_linux_helper_create_body_keeps_same_path_on_both_sides():
+    body = su.build_updater_create_body("/home/user/astrastudio", ["ASTRA_VERSION=latest"])
+    assert body["WorkingDir"] == "/home/user/astrastudio"
+    assert body["HostConfig"]["Binds"][0] == "/home/user/astrastudio:/home/user/astrastudio"
+    assert "/home/user/astrastudio/scripts/update.sh" in body["Cmd"][2]
+
+
+def test_windows_helper_create_body_uses_linux_daemon_path():
+    body = su.build_updater_create_body("/host_mnt/d/AstraStudio", ["ASTRA_VERSION=latest"])
+    assert body["WorkingDir"] == "/host_mnt/d/AstraStudio"
+    assert body["WorkingDir"].startswith("/")
+    assert body["HostConfig"]["Binds"][0] == "/host_mnt/d/AstraStudio:/host_mnt/d/AstraStudio"
+    assert "D:/AstraStudio" not in body["WorkingDir"]
+    assert all("D:" not in bind for bind in body["HostConfig"]["Binds"])
+
+
+def test_helper_create_body_rejects_windows_working_dir():
+    with pytest.raises(RuntimeError, match="absolute Linux path"):
+        su.build_updater_create_body("D:/AstraStudio", [])
+
+
+async def test_resolve_helper_host_path_keeps_linux_path():
+    assert await su.resolve_helper_host_path("/home/user/astrastudio") == "/home/user/astrastudio"
+
+
+async def test_resolve_helper_host_path_picks_first_working_windows_alias(monkeypatch):
+    probed: list[str] = []
+
+    async def _probe(source: str) -> bool:
+        probed.append(source)
+        return source == "/run/desktop/mnt/host/d/AstraStudio"
+
+    monkeypatch.setattr(su, "_bind_source_has_install", _probe)
+    resolved = await su.resolve_helper_host_path("D:/AstraStudio")
+    assert resolved == "/run/desktop/mnt/host/d/AstraStudio"
+    assert probed[0] == "/host_mnt/d/AstraStudio"

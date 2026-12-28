@@ -66,8 +66,13 @@ else
   exit 1
 fi
 
+COMPOSE_PROJECT_ARGS=""
+if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
+  COMPOSE_PROJECT_ARGS="-p ${COMPOSE_PROJECT_NAME}"
+fi
+
 # shellcheck disable=SC2086
-_run() { $COMPOSE $COMPOSE_BASE $PROFILE_ARGS "$@"; }
+_run() { $COMPOSE $COMPOSE_PROJECT_ARGS $COMPOSE_BASE $PROFILE_ARGS "$@"; }
 
 _write_status "git" "Pulling repository"
 if [ -d .git ]; then
