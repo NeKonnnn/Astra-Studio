@@ -38,17 +38,30 @@ _NEEDS_OBJECT = re.compile(
 
 def looks_like_voice_command(text: str) -> bool:
     """Свободный вопрос не классифицируем вторым LLM-вызовом."""
-    cleaned = _norm(text)
+    from backend.voice_assistant.command_match import (
+        catalog_command_hints,
+        match_catalog_intent,
+        strip_command_fillers,
+    )
+
+    cleaned = strip_command_fillers(text) or _norm(text)
     if not cleaned:
         return False
     if _QUESTION_START.search(cleaned):
         return False
-    return bool(_COMMAND_START.search(cleaned))
+    if match_catalog_intent(cleaned):
+        return True
+    if _COMMAND_START.search(cleaned):
+        return True
+    words = cleaned.split()
+    return len(words) <= 5 and any(hint in cleaned for hint in catalog_command_hints())
 
 
 def is_incomplete_voice_command(text: str) -> bool:
     """Одно слово-глагол без объекта: LLM-разбор только займёт реплику."""
-    cleaned = _norm(text)
+    from backend.voice_assistant.command_match import strip_command_fillers
+
+    cleaned = strip_command_fillers(text) or _norm(text)
     if not cleaned or " " in cleaned:
         return False
     if _COMPLETE_SHORT.search(cleaned):

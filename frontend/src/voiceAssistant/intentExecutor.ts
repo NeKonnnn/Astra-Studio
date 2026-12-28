@@ -44,6 +44,13 @@ export type IntentExecutorDeps = {
   confirmTts: boolean;
 };
 
+const GALLERY_PATH_ALIASES: Record<string, string> = {
+  '/agents': '/gallery?tab=agents',
+  '/skills': '/gallery?tab=skills',
+  '/plugins': '/gallery?tab=plugins',
+  '/knowledge-bases': '/gallery?tab=knowledge-bases',
+};
+
 function fuzzyIncludes(haystack: string, needle: string): boolean {
   const h = normalizeSpeechText(haystack);
   const n = normalizeSpeechText(needle);
@@ -376,19 +383,22 @@ export async function executeVoiceIntent(
         deps.showNotification('info', 'Агент сброшен');
         break;
       case 'navigate': {
-        const path = String(intent.params?.path || '/');
+        const rawPath = String(intent.params?.path || '/');
+        const path = GALLERY_PATH_ALIASES[rawPath] || rawPath;
         const allowed = new Set([
           '/',
-          '/agents',
-          '/skills',
-          '/knowledge-bases',
-          '/plugins',
+          '/gallery',
+          '/gallery?tab=agents',
+          '/gallery?tab=skills',
+          '/gallery?tab=plugins',
+          '/gallery?tab=knowledge-bases',
           '/admin',
         ]);
         if (!allowed.has(path)) {
           return { ok: false, confirmPhrase: 'Некуда переходить', error: 'bad_path' };
         }
         deps.navigate(path);
+        if (intent.params?.label) confirm = `Открываю ${intent.params.label}`;
         break;
       }
       case 'readLastReply': {

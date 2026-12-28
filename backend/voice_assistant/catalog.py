@@ -25,7 +25,7 @@ INTENT_DESCRIPTIONS: Dict[str, str] = {
     "selectSkill": "Выбрать skill/навык по имени (params.skillName)",
     "selectKnowledgeBase": "Выбрать базу знаний по имени (params.knowledgeBaseName)",
     "clearAgent": "Сбросить выбранного агента",
-    "navigate": "Перейти на страницу (params.path: /, /agents, /skills, /knowledge-bases, /plugins, /admin)",
+    "navigate": "Перейти на страницу (params.path: /, /gallery?tab=agents, /gallery?tab=skills, /gallery?tab=plugins, /gallery?tab=knowledge-bases, /admin)",
     "readLastReply": "Озвучить последний ответ ассистента",
     "disableAssistant": "Выключить голосовой помощник",
     "unknown": "Команда не распознана",
@@ -147,8 +147,10 @@ def _build_rules() -> List[Tuple[str, re.Pattern[str], Any]]:
         (
             "navigate",
             re.compile(
-                r"^(открой|перейди|покажи)\s+(галерею\s+агентов|страницу\s+агентов|страницу\s+skills|"
-                r"страницу\s+навыков|страницу\s+баз|плагины|админк|главн|чат)"
+                r"^(открой|открыть|перейди|покажи)\s+"
+                r"(галерею(\s+(агентов|скиллов|skills?|навыков|плагинов|plugins?|баз[ыу]?\s+знаний|knowledge))?|"
+                r"страницу\s+агентов|страницу\s+skills|страницу\s+скиллов|страницу\s+навыков|"
+                r"страницу\s+баз|плагины|plugins|админк|главн|чат)"
             ),
             lambda m, t: _nav_params(t),
         ),
@@ -196,46 +198,53 @@ def _mcp_params(m: re.Match[str]) -> Dict[str, Any]:
 
 
 def _nav_params(text: str) -> Dict[str, Any]:
-    if "агент" in text:
-        return {"path": "/agents", "label": "агенты"}
-    if "skill" in text or "навык" in text:
-        return {"path": "/skills", "label": "навыки"}
-    if "баз" in text or "knowledge" in text:
-        return {"path": "/knowledge-bases", "label": "базы знаний"}
     if "плагин" in text or "plugin" in text:
-        return {"path": "/plugins", "label": "плагины"}
+        return {"path": "/gallery?tab=plugins", "label": "галерею плагинов"}
+    if "баз" in text or "knowledge" in text:
+        return {"path": "/gallery?tab=knowledge-bases", "label": "галерею баз знаний"}
+    if "skill" in text or "скилл" in text or "навык" in text:
+        return {"path": "/gallery?tab=skills", "label": "галерею навыков"}
+    if "агент" in text:
+        return {"path": "/gallery?tab=agents", "label": "галерею агентов"}
+    if "галере" in text:
+        return {"path": "/gallery?tab=agents", "label": "галерею"}
     if "админ" in text or "admin" in text:
-        return {"path": "/admin", "label": "админка"}
+        return {"path": "/admin", "label": "админку"}
     return {"path": "/", "label": "чат"}
 
 
 def match_rules(text: str) -> Optional[Dict[str, Any]]:
-    normalized = _norm(text)
-    if not normalized:
+    from backend.voice_assistant.command_match import match_catalog_intent
+
+    matched = match_catalog_intent(text)
+    if not matched:
         return None
-    for intent_id, pattern, extractor in _build_rules():
-        m = pattern.search(normalized)
-        if not m:
-            continue
-        params = extractor(m, normalized) if extractor else {}
-        return {
-            "intent": intent_id,
-            "params": params or {},
-            "confidence": 0.9,
-            "confirm_phrase": CONFIRM_PHRASES.get(intent_id, "Готово"),
-        }
-    return None
+    return {
+        "intent": matched["intent"],
+        "params": matched.get("params") or {},
+        "confidence": matched.get("confidence") or 0.9,
+        "confirm_phrase": matched.get("confirm_phrase") or CONFIRM_PHRASES.get(matched["intent"], "Готово"),
+    }
 
 
 def llm_system_prompt() -> str:
+    from backend.voice_assistant.command_match import load_catalog
+
     lines = ["Доступные интенты:"]
     for k, v in INTENT_DESCRIPTIONS.items():
         if k == "unknown":
             continue
         lines.append(f"- {k}: {v}")
+    lines.append("Примеры фраз:")
+    for intent in load_catalog().get("intents") or []:
+        samples = [p.get("text") for p in (intent.get("phrases") or [])[:4] if p.get("text")]
+        samples += [p.get("text") for p in (intent.get("slots") or [])[:2] if p.get("text")]
+        if samples:
+            lines.append(f"- {intent.get('id')}: {', '.join(samples)}")
     return (
         "Ты классификатор голосовых команд приложения AstraChat. "
         "Верни ТОЛЬКО JSON без markdown: "
         '{"intent":"...","params":{},"confidence":0.0,"confirm_phrase":"..."}. '
+        "Понимай синонимы и свободные формулировки из каталога. "
         "Если не уверен — intent=unknown.\n" + "\n".join(lines)
     )

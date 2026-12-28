@@ -15,6 +15,8 @@ describe('looksLikeVoiceCommand', () => {
     expect(looksLikeVoiceCommand('создай новый диалог')).toBe(true);
     expect(looksLikeVoiceCommand('выбери агента юрист')).toBe(true);
     expect(looksLikeVoiceCommand('скажи привет')).toBe(true);
+    expect(looksLikeVoiceCommand('покажи список агентов')).toBe(true);
+    expect(looksLikeVoiceCommand('пожалуйста открой настройки')).toBe(true);
   });
 
   it('waits when Web Speech finalizes a bare command verb', () => {

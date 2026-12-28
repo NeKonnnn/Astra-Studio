@@ -1,0 +1,334 @@
+{
+  "fillers": [
+    "пожалуйста",
+    "прошу",
+    "можешь",
+    "можно",
+    "будь",
+    "добра",
+    "добр",
+    "ка",
+    "ну",
+    "мне",
+    "бы",
+    "хочу",
+    "нужно",
+    "надо"
+  ],
+  "commandHints": [
+    "галере",
+    "агент",
+    "навык",
+    "скилл",
+    "skill",
+    "плагин",
+    "plugin",
+    "настройк",
+    "инструмент",
+    "проект",
+    "чат",
+    "диалог",
+    "mcp",
+    "транскриб",
+    "конструктор",
+    "админ"
+  ],
+  "intents": [
+    {
+      "id": "disableAssistant",
+      "confirmPhrase": "Голосовой помощник выключен",
+      "strict": true,
+      "phrases": [
+        { "text": "выключи помощника" },
+        { "text": "выключи голосового помощника" },
+        { "text": "отключи помощника" },
+        { "text": "отключи голосового помощника" },
+        { "text": "останови помощника" },
+        { "text": "выключи ассистента" },
+        { "text": "отключи ассистента" },
+        { "text": "хватит слушать" },
+        { "text": "disable assistant" }
+      ]
+    },
+    {
+      "id": "stopGeneration",
+      "confirmPhrase": "Останавливаю",
+      "strict": true,
+      "phrases": [
+        { "text": "стоп" },
+        { "text": "останови" },
+        { "text": "прекрати" },
+        { "text": "останови генерацию" },
+        { "text": "останови ответ" },
+        { "text": "прекрати отвечать" },
+        { "text": "stop" },
+        { "text": "stop generation" }
+      ]
+    },
+    {
+      "id": "deleteChat",
+      "confirmPhrase": "Удаляю чат",
+      "strict": true,
+      "phrases": [
+        { "text": "удали чат" },
+        { "text": "удалить чат" },
+        { "text": "удали текущий чат" },
+        { "text": "delete chat" }
+      ]
+    },
+    {
+      "id": "createProject",
+      "confirmPhrase": "Открываю создание проекта",
+      "phrases": [
+        { "text": "создай проект" },
+        { "text": "создать проект" },
+        { "text": "новый проект" },
+        { "text": "открой создание проекта" },
+        { "text": "открой меню создания проекта" },
+        { "text": "new project" }
+      ]
+    },
+    {
+      "id": "openSettings",
+      "confirmPhrase": "Открываю настройки",
+      "phrases": [
+        { "text": "настройки" },
+        { "text": "открой настройки" },
+        { "text": "открыть настройки" },
+        { "text": "покажи настройки" },
+        { "text": "открой настройки общее", "params": { "section": "general" } },
+        { "text": "открой настройки общие", "params": { "section": "general" } },
+        { "text": "открой настройки профиль", "params": { "section": "profile" } },
+        { "text": "открой настройки интерфейс", "params": { "section": "interface" } },
+        { "text": "открой настройки чаты", "params": { "section": "chats" } },
+        { "text": "открой настройки чатов", "params": { "section": "chats" } },
+        { "text": "открой настройки модели", "params": { "section": "models" } },
+        { "text": "открой настройки rag", "params": { "section": "rag" } },
+        { "text": "открой настройки транскрибации", "params": { "section": "transcription" } },
+        { "text": "открой настройки транскрибацию", "params": { "section": "transcription" } },
+        { "text": "открой настройки голосовой помощник", "params": { "section": "voiceAssistant" } },
+        { "text": "открой настройки о приложении", "params": { "section": "about" } },
+        { "text": "открой чаты в настройках", "params": { "section": "chats" } },
+        { "text": "открой модели в настройках", "params": { "section": "models" } }
+      ]
+    },
+    {
+      "id": "openToolsPanel",
+      "confirmPhrase": "Открываю раздел",
+      "phrases": [
+        { "text": "открой агентов", "params": { "panel": "agents" } },
+        { "text": "открой агенты", "params": { "panel": "agents" } },
+        { "text": "покажи агентов", "params": { "panel": "agents" } },
+        { "text": "открой артефакты", "params": { "panel": "artifacts" } },
+        { "text": "открой навыки", "params": { "panel": "skills" } },
+        { "text": "открой skills", "params": { "panel": "skills" } },
+        { "text": "покажи навыки", "params": { "panel": "skills" } },
+        { "text": "открой базы знаний", "params": { "panel": "knowledge-bases" } },
+        { "text": "открой базу знаний", "params": { "panel": "knowledge-bases" } },
+        { "text": "открой mcp", "params": { "panel": "mcp" } },
+        { "text": "открой coding", "params": { "panel": "coding" } },
+        { "text": "открой кодинг", "params": { "panel": "coding" } },
+        { "text": "открой генерацию", "params": { "panel": "generation" } },
+        { "text": "открой режим генерации", "params": { "panel": "generation" } },
+        { "text": "открой режим модели", "params": { "panel": "model-mode" } },
+        { "text": "открой инструменты агентов", "params": { "panel": "agents" } },
+        { "text": "открой инструменты навыков", "params": { "panel": "skills" } }
+      ]
+    },
+    {
+      "id": "openTools",
+      "confirmPhrase": "Открываю инструменты",
+      "phrases": [
+        { "text": "инструменты" },
+        { "text": "открой инструменты" },
+        { "text": "покажи инструменты" }
+      ]
+    },
+    {
+      "id": "newChat",
+      "confirmPhrase": "Создаю чат",
+      "phrases": [
+        { "text": "создай чат" },
+        { "text": "создай диалог" },
+        { "text": "открой чат" },
+        { "text": "открой диалог" },
+        { "text": "новый чат" },
+        { "text": "новый диалог" },
+        { "text": "создай новый диалог" },
+        { "text": "создай новый чат" },
+        { "text": "new chat" }
+      ]
+    },
+    {
+      "id": "searchChats",
+      "confirmPhrase": "Открываю поиск",
+      "phrases": [
+        { "text": "найди в чатах" },
+        { "text": "поиск чатов" },
+        { "text": "поиск в чатах" },
+        { "text": "ищи в чатах" },
+        { "text": "найди чат" }
+      ]
+    },
+    {
+      "id": "openAgentConstructor",
+      "confirmPhrase": "Открываю конструктор агента",
+      "phrases": [
+        { "text": "конструктор агента" },
+        { "text": "открой конструктор агента" }
+      ]
+    },
+    {
+      "id": "openTranscription",
+      "confirmPhrase": "Открываю транскрибатор",
+      "phrases": [
+        { "text": "транскрибатор" },
+        { "text": "открой транскрибатор" },
+        { "text": "открой транскрибацию" }
+      ]
+    },
+    {
+      "id": "openSkills",
+      "confirmPhrase": "Открываю редактор навыков",
+      "phrases": [
+        { "text": "открой редактор навыков" },
+        { "text": "открой редактор skills" },
+        { "text": "открой сайдбар навыков" }
+      ]
+    },
+    {
+      "id": "openKnowledgeBases",
+      "confirmPhrase": "Открываю редактор баз знаний",
+      "phrases": [
+        { "text": "открой редактор баз знаний" },
+        { "text": "открой редактор базы знаний" },
+        { "text": "открой сайдбар баз знаний" }
+      ]
+    },
+    {
+      "id": "clearAgent",
+      "confirmPhrase": "Агент сброшен",
+      "phrases": [
+        { "text": "сбрось агента" },
+        { "text": "убери агента" },
+        { "text": "отключи агента" },
+        { "text": "очисти агента" },
+        { "text": "без агента" }
+      ]
+    },
+    {
+      "id": "readLastReply",
+      "confirmPhrase": "Читаю ответ",
+      "phrases": [
+        { "text": "прочитай ответ" },
+        { "text": "прочитай последний ответ" },
+        { "text": "прочитай сообщение" },
+        { "text": "озвучь ответ" },
+        { "text": "прочитай вслух ответ" }
+      ]
+    },
+    {
+      "id": "navigate",
+      "confirmPhrase": "Перехожу",
+      "phrases": [
+        { "text": "открой галерею", "params": { "path": "/gallery?tab=agents", "label": "галерею" } },
+        { "text": "открой галерею агентов", "params": { "path": "/gallery?tab=agents", "label": "галерею агентов" } },
+        { "text": "покажи галерею агентов", "params": { "path": "/gallery?tab=agents", "label": "галерею агентов" } },
+        { "text": "галерея агентов", "params": { "path": "/gallery?tab=agents", "label": "галерею агентов" } },
+        { "text": "список агентов", "params": { "path": "/gallery?tab=agents", "label": "галерею агентов" } },
+        { "text": "покажи список агентов", "params": { "path": "/gallery?tab=agents", "label": "галерею агентов" } },
+        { "text": "открой страницу агентов", "params": { "path": "/gallery?tab=agents", "label": "галерею агентов" } },
+        { "text": "покажи страницу агентов", "params": { "path": "/gallery?tab=agents", "label": "галерею агентов" } },
+        { "text": "открой галерею скиллов", "params": { "path": "/gallery?tab=skills", "label": "галерею навыков" } },
+        { "text": "открой галерею навыков", "params": { "path": "/gallery?tab=skills", "label": "галерею навыков" } },
+        { "text": "открой галерею skills", "params": { "path": "/gallery?tab=skills", "label": "галерею навыков" } },
+        { "text": "галерея навыков", "params": { "path": "/gallery?tab=skills", "label": "галерею навыков" } },
+        { "text": "галерея скиллов", "params": { "path": "/gallery?tab=skills", "label": "галерею навыков" } },
+        { "text": "открой страницу навыков", "params": { "path": "/gallery?tab=skills", "label": "галерею навыков" } },
+        { "text": "открой страницу skills", "params": { "path": "/gallery?tab=skills", "label": "галерею навыков" } },
+        { "text": "открой галерею плагинов", "params": { "path": "/gallery?tab=plugins", "label": "галерею плагинов" } },
+        { "text": "галерея плагинов", "params": { "path": "/gallery?tab=plugins", "label": "галерею плагинов" } },
+        { "text": "открой плагины", "params": { "path": "/gallery?tab=plugins", "label": "галерею плагинов" } },
+        { "text": "покажи плагины", "params": { "path": "/gallery?tab=plugins", "label": "галерею плагинов" } },
+        { "text": "открой галерею базы знаний", "params": { "path": "/gallery?tab=knowledge-bases", "label": "галерею баз знаний" } },
+        { "text": "открой галерею баз знаний", "params": { "path": "/gallery?tab=knowledge-bases", "label": "галерею баз знаний" } },
+        { "text": "галерея баз знаний", "params": { "path": "/gallery?tab=knowledge-bases", "label": "галерею баз знаний" } },
+        { "text": "открой страницу баз знаний", "params": { "path": "/gallery?tab=knowledge-bases", "label": "галерею баз знаний" } },
+        { "text": "открой админку", "params": { "path": "/admin", "label": "админку" } },
+        { "text": "открой admin", "params": { "path": "/admin", "label": "админку" } },
+        { "text": "покажи админку", "params": { "path": "/admin", "label": "админку" } },
+        { "text": "открой главную", "params": { "path": "/", "label": "чат" } },
+        { "text": "открой чат", "params": { "path": "/", "label": "чат" } },
+        { "text": "покажи чат", "params": { "path": "/", "label": "чат" } }
+      ]
+    },
+    {
+      "id": "openProject",
+      "confirmPhrase": "Открываю проект",
+      "slots": [
+        { "text": "открой проект {projectName}" },
+        { "text": "открыть проект {projectName}" },
+        { "text": "покажи проект {projectName}" },
+        { "text": "перейди в проект {projectName}" },
+        { "text": "проект {projectName}" }
+      ]
+    },
+    {
+      "id": "selectAgent",
+      "confirmPhrase": "Выбираю агента",
+      "slots": [
+        { "text": "выбери агента {agentName}" },
+        { "text": "включи агента {agentName}" },
+        { "text": "поставь агента {agentName}" },
+        { "text": "используй агента {agentName}" },
+        { "text": "открой агента {agentName}" },
+        { "text": "агент {agentName}" }
+      ]
+    },
+    {
+      "id": "selectSkill",
+      "confirmPhrase": "Выбираю навык",
+      "slots": [
+        { "text": "выбери навык {skillName}", "params": { "enabled": true } },
+        { "text": "выбери скилл {skillName}", "params": { "enabled": true } },
+        { "text": "выбери skill {skillName}", "params": { "enabled": true } },
+        { "text": "включи навык {skillName}", "params": { "enabled": true } },
+        { "text": "открой навык {skillName}", "params": { "enabled": true } }
+      ]
+    },
+    {
+      "id": "selectKnowledgeBase",
+      "confirmPhrase": "Выбираю базу знаний",
+      "slots": [
+        { "text": "выбери базу знаний {knowledgeBaseName}", "params": { "enabled": true } },
+        { "text": "выбери базу {knowledgeBaseName}", "params": { "enabled": true } },
+        { "text": "открой базу знаний {knowledgeBaseName}", "params": { "enabled": true } },
+        { "text": "включи базу знаний {knowledgeBaseName}", "params": { "enabled": true } }
+      ]
+    },
+    {
+      "id": "toggleMcp",
+      "confirmPhrase": "Обновляю MCP",
+      "slots": [
+        { "text": "включи mcp {server}", "params": { "enabled": true } },
+        { "text": "подключи mcp {server}", "params": { "enabled": true } },
+        { "text": "открой mcp {server}", "params": { "enabled": true } },
+        { "text": "выключи mcp {server}", "params": { "enabled": false } },
+        { "text": "отключи mcp {server}", "params": { "enabled": false } },
+        { "text": "включи mcp сервер {server}", "params": { "enabled": true } },
+        { "text": "выключи mcp сервер {server}", "params": { "enabled": false } }
+      ]
+    },
+    {
+      "id": "sendMessage",
+      "confirmPhrase": "Отправляю",
+      "slots": [
+        { "text": "напиши {text}" },
+        { "text": "отправь {text}" },
+        { "text": "скажи {text}" },
+        { "text": "send {text}" },
+        { "text": "write {text}" }
+      ]
+    }
+  ]
+}

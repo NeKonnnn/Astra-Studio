@@ -2,6 +2,7 @@
 
 import pytest
 
+from backend.voice_assistant.catalog import match_rules
 from backend.voice_assistant.parser import (
     is_incomplete_voice_command,
     looks_like_voice_command,
@@ -9,6 +10,23 @@ from backend.voice_assistant.parser import (
 )
 
 pytestmark = pytest.mark.unit
+
+
+def test_catalog_understands_synonyms_fillers_and_typos():
+    assert match_rules("покажи список агентов")["params"]["path"] == "/gallery?tab=agents"
+    assert match_rules("пожалуйста открой галерею агентов")["params"]["path"] == "/gallery?tab=agents"
+    assert match_rules("открой галерею агентоф")["params"]["path"] == "/gallery?tab=agents"
+    assert match_rules("открой пожалуйста настройки чатов")["params"]["section"] == "chats"
+    assert match_rules("стол") is None
+    assert match_rules("какая погода в москве") is None
+
+
+def test_gallery_navigation_uses_gallery_tabs():
+    assert match_rules("открой галерею агентов")["params"]["path"] == "/gallery?tab=agents"
+    assert match_rules("открой галерею скиллов")["params"]["path"] == "/gallery?tab=skills"
+    assert match_rules("открой галерею плагинов")["params"]["path"] == "/gallery?tab=plugins"
+    assert match_rules("открой галерею базы знаний")["params"]["path"] == "/gallery?tab=knowledge-bases"
+    assert match_rules("открой страницу навыков")["params"]["path"] == "/gallery?tab=skills"
 
 
 def test_looks_like_voice_command():
@@ -52,7 +70,12 @@ def test_parse_llm_disables_thinking_for_command():
         captured.update(kwargs)
         return '{"intent":"openSettings","params":{},"confidence":0.8,"confirm_phrase":"Открываю настройки"}'
 
-    result = parse_voice_intent("открой пожалуйста настройки чатов", ask_agent=fake_ask)
+    local = parse_voice_intent("открой пожалуйста настройки чатов", ask_agent=fake_ask)
+    assert local["intent"] == "openSettings"
+    assert local["params"]["section"] == "chats"
+    assert captured == {}
+
+    result = parse_voice_intent("открой боковую панель настроек", ask_agent=fake_ask)
     assert result["intent"] == "openSettings"
     assert captured.get("enable_thinking") is False
     assert captured.get("service_call") is True

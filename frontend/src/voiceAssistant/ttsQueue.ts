@@ -27,6 +27,10 @@ let micMutedUntil = 0;
 const audioCache = new Map<string, string>();
 const inflightClips = new Map<string, Promise<string | null>>();
 let audioUnlocked = false;
+let playbackCtx: AudioContext | null = null;
+let playhead = 0;
+const liveSources = new Set<AudioBufferSourceNode>();
+const liveFinishes = new Set<() => void>();
 
 type MicMuteListener = (muted: boolean) => void;
 const micMuteListeners = new Set<MicMuteListener>();
@@ -84,6 +88,7 @@ export function bargeInStopAll(): void {
   pumping = false;
   speaking = false;
   inflightClips.clear();
+  stopScheduledPlayback();
   if (currentAudio) {
     currentAudio.pause();
     currentAudio.src = '';
@@ -113,14 +118,92 @@ export function pullSentences(buffer: string): { sentences: string[]; rest: stri
     lastIndex = m.index + m[0].length;
   }
   rest = rest.slice(lastIndex);
-  if (rest.length > 90) {
-    const cut = rest.lastIndexOf(' ', 80);
-    if (cut > 30) {
-      sentences.push(rest.slice(0, cut).trim());
-      rest = rest.slice(cut).trimStart();
-    }
-  }
+  // Незакрытый хвост держим до точки или конца ответа.
+  // Разрез посреди фразы запускал отдельный клип и давал слышимую паузу.
   return { sentences, rest };
+}
+
+function stopScheduledPlayback(): void {
+  liveSources.forEach((src) => {
+    try {
+      src.stop();
+    } catch {
+      /* already stopped */
+    }
+    try {
+      src.disconnect();
+    } catch {
+      /* noop */
+    }
+  });
+  liveSources.clear();
+  liveFinishes.forEach((finish) => finish());
+  liveFinishes.clear();
+  playhead = 0;
+}
+
+function playbackContext(): AudioContext {
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  if (!playbackCtx || playbackCtx.state === 'closed') {
+    playbackCtx = new Ctx();
+    playhead = 0;
+  }
+  return playbackCtx;
+}
+
+/** Срезает тишину по краям клипа, оставляя короткий запас, чтобы стык не щёлкал. */
+export function trimClipSilence(ctx: AudioContext, buffer: AudioBuffer): AudioBuffer {
+  const data = buffer.getChannelData(0);
+  const threshold = 0.012;
+  let start = 0;
+  let end = data.length - 1;
+  while (start < data.length && Math.abs(data[start]) < threshold) start += 1;
+  while (end > start && Math.abs(data[end]) < threshold) end -= 1;
+  const pad = Math.floor(buffer.sampleRate * 0.012);
+  start = Math.max(0, start - pad);
+  end = Math.min(data.length - 1, end + pad);
+  const length = Math.max(1, end - start + 1);
+  if (start === 0 && length === data.length) return buffer;
+  const out = ctx.createBuffer(buffer.numberOfChannels, length, buffer.sampleRate);
+  for (let ch = 0; ch < buffer.numberOfChannels; ch += 1) {
+    out.copyToChannel(buffer.getChannelData(ch).subarray(start, start + length), ch);
+  }
+  return out;
+}
+
+type ClipHandle = { ended: Promise<void> };
+
+/** Ставит клип на общую шкалу. `ended` нельзя возвращать голым Promise: await его разворачивает. */
+async function scheduleClip(url: string): Promise<ClipHandle> {
+  const ctx = playbackContext();
+  if (ctx.state === 'suspended') await ctx.resume();
+  const raw = await (await fetch(url)).arrayBuffer();
+  const decoded = await ctx.decodeAudioData(raw.slice(0));
+  if (aborted) return { ended: Promise.resolve() };
+  const buffer = trimClipSilence(ctx, decoded);
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  src.connect(ctx.destination);
+  const startAt = Math.max(ctx.currentTime + 0.02, playhead);
+  src.start(startAt);
+  playhead = startAt + buffer.duration;
+  liveSources.add(src);
+  speaking = true;
+  const ended = new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      liveSources.delete(src);
+      liveFinishes.delete(finish);
+      resolve();
+    };
+    liveFinishes.add(finish);
+    src.onended = finish;
+  });
+  return { ended };
 }
 
 function resolveEngine(opts?: TtsVoiceOpts): 'silero' | 'browser' | 'omnivoice' {
@@ -210,47 +293,6 @@ async function fetchOmnivoiceUrl(text: string): Promise<string | null> {
   return URL.createObjectURL(blob);
 }
 
-async function speakOmnivoice(text: string): Promise<void> {
-  if (aborted || !text.trim()) return;
-  try {
-    const url = await takeClip(`o:${text}`, () => fetchOmnivoiceUrl(text));
-    if (!url) {
-      await speakBrowser(text);
-      return;
-    }
-    setMicMuted(Math.max(2000, text.length * 70));
-    await new Promise<void>((resolve) => {
-      const audio = new Audio(url);
-      currentAudio = audio;
-      speaking = true;
-      vaLog('tts_omnivoice_play', { text: text.slice(0, 120) });
-      audio.onended = () => {
-        speaking = false;
-        currentAudio = null;
-        URL.revokeObjectURL(url);
-        setMicMuted(400);
-        resolve();
-      };
-      audio.onerror = () => {
-        speaking = false;
-        currentAudio = null;
-        URL.revokeObjectURL(url);
-        resolve();
-      };
-      void audio.play().catch(async () => {
-        speaking = false;
-        currentAudio = null;
-        URL.revokeObjectURL(url);
-        await speakBrowser(text);
-        resolve();
-      });
-    });
-  } catch (e) {
-    vaWarn('tts_omnivoice_error', { error: e instanceof Error ? e.message : String(e) });
-    await speakBrowser(text);
-  }
-}
-
 function sileroCacheKey(text: string, opts?: TtsVoiceOpts): string {
   const settings = loadVoiceAssistantSettings();
   const voice_speaker = opts?.voice_speaker || settings.voiceSpeaker || 'baya';
@@ -315,48 +357,46 @@ function prefetchNextClip(opts?: TtsVoiceOpts): void {
   inflightClips.set(key, pending);
 }
 
-async function speakSilero(text: string, opts?: TtsVoiceOpts): Promise<void> {
-  if (aborted || !text.trim()) return;
-  const cacheKey = sileroCacheKey(text, opts);
-
-  try {
-    let url = audioCache.get(cacheKey) || null;
-    if (!url) url = await takeClip(`s:${cacheKey}`, () => fetchSileroUrl(text, opts));
+async function scheduleSpokenClip(
+  text: string,
+  engine: 'silero' | 'omnivoice',
+  opts?: TtsVoiceOpts,
+): Promise<ClipHandle> {
+  if (engine === 'omnivoice') {
+    const url = await takeClip(`o:${text}`, () => fetchOmnivoiceUrl(text));
     if (!url) {
       await speakBrowser(text);
-      return;
+      return { ended: Promise.resolve() };
     }
-    const clipUrl = url;
-    if (aborted) return;
-
     setMicMuted(Math.max(2000, text.length * 70));
-    await new Promise<void>((resolve) => {
-      const audio = new Audio(clipUrl);
-      currentAudio = audio;
-      speaking = true;
-      vaLog('tts_silero_play', { text: text.slice(0, 120) });
-      audio.onended = () => {
-        speaking = false;
-        currentAudio = null;
-        setMicMuted(400);
-        resolve();
-      };
-      audio.onerror = () => {
-        speaking = false;
-        currentAudio = null;
-        resolve();
-      };
-      void audio.play().catch(async (err) => {
-        vaWarn('tts_autoplay_blocked', { error: String(err) });
-        speaking = false;
-        currentAudio = null;
-        await speakBrowser(text);
-        resolve();
-      });
-    });
-  } catch (e) {
-    vaWarn('tts_silero_error', { error: e instanceof Error ? e.message : String(e) });
+    vaLog('tts_omnivoice_play', { text: text.slice(0, 120) });
+    try {
+      const clip = await scheduleClip(url);
+      URL.revokeObjectURL(url);
+      return clip;
+    } catch (e) {
+      URL.revokeObjectURL(url);
+      vaWarn('tts_omnivoice_play_fail', { error: e instanceof Error ? e.message : String(e) });
+      await speakBrowser(text);
+      return { ended: Promise.resolve() };
+    }
+  }
+  const cacheKey = sileroCacheKey(text, opts);
+  let url = audioCache.get(cacheKey) || null;
+  if (!url) url = await takeClip(`s:${cacheKey}`, () => fetchSileroUrl(text, opts));
+  if (!url) {
     await speakBrowser(text);
+    return { ended: Promise.resolve() };
+  }
+  if (aborted) return { ended: Promise.resolve() };
+  setMicMuted(Math.max(2000, text.length * 70));
+  vaLog('tts_silero_play', { text: text.slice(0, 120) });
+  try {
+    return await scheduleClip(url);
+  } catch (e) {
+    vaWarn('tts_silero_play_fail', { error: e instanceof Error ? e.message : String(e) });
+    await speakBrowser(text);
+    return { ended: Promise.resolve() };
   }
 }
 
@@ -364,16 +404,37 @@ async function pump(opts?: TtsVoiceOpts): Promise<void> {
   if (pumping) return;
   pumping = true;
   const engine = resolveEngine(opts);
+  const endings: Promise<void>[] = [];
   try {
-    while (queue.length && !aborted) {
-      const item = queue.shift()!;
-      vaLog('tts_chunk', { engine, text: item.text.slice(0, 120) });
-      prefetchNextClip(opts);
-      if (engine === 'omnivoice') await speakOmnivoice(item.text);
-      else if (engine === 'silero') await speakSilero(item.text, opts);
-      else await speakBrowser(item.text);
-      item.resolve();
+    while (!aborted) {
+      while (queue.length && !aborted) {
+        const item = queue.shift()!;
+        vaLog('tts_chunk', { engine, text: item.text.slice(0, 120) });
+        prefetchNextClip(opts);
+        if (engine === 'browser') {
+          await speakBrowser(item.text);
+          item.resolve();
+          continue;
+        }
+        try {
+          // Следующий клип синтезируем и ставим на шкалу, пока играет текущий.
+          const clip = await scheduleSpokenClip(item.text, engine, opts);
+          endings.push(
+            clip.ended.then(() => {
+              setMicMuted(400);
+              item.resolve();
+            }),
+          );
+        } catch (e) {
+          vaWarn('tts_chunk_fail', { error: e instanceof Error ? e.message : String(e) });
+          await speakBrowser(item.text);
+          item.resolve();
+        }
+      }
+      if (!endings.length) break;
+      await Promise.all(endings.splice(0));
     }
+    for (const item of queue.splice(0)) item.resolve();
   } finally {
     pumping = false;
     speaking = false;
@@ -392,6 +453,7 @@ export function enqueueSpeak(text: string, opts?: TtsVoiceOpts): Promise<void> {
 
 export async function speakNow(text: string, opts?: TtsVoiceOpts): Promise<void> {
   queue = [];
+  stopScheduledPlayback();
   if (currentAudio) {
     currentAudio.pause();
     currentAudio.src = '';
