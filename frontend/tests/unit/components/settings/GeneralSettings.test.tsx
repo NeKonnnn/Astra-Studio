@@ -94,7 +94,10 @@ describe('GeneralSettings: loading memory settings', () => {
     await waitFor(() =>
       expect(maxInput()!.value).toBe('60'),
     );
-    expect(fetchMock).toHaveBeenCalledWith('http://api.test/api/memory/settings', { headers: AUTH });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://api.test/api/memory/settings',
+      expect.objectContaining({ headers: AUTH }),
+    );
     // пропущенные поля остаются значениями по умолчанию
     expect(switchByLabel('Включать системные промпты в контекст').checked).toBe(true);
     expect(switchByLabel('Очищать память при перезапуске').checked).toBe(false);
@@ -288,7 +291,7 @@ describe('GeneralSettings: reset', () => {
 });
 
 describe('GeneralSettings: requests carry credentials (BUG-FE-35)', () => {
-  it('loads and saves memory settings with an Authorization header', async () => {
+  it('loads and saves memory settings with an Authorization header and session cookie', async () => {
     mockLoad();
     render(<GeneralSettings isDarkMode={false} onToggleTheme={jest.fn()} />);
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));

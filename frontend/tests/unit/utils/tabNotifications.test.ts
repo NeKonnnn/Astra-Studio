@@ -18,7 +18,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   localStorage.clear();
   document.head.innerHTML = '<link rel="icon" href="http://localhost/original.ico">';
-  document.title = 'AstraChat';
+  document.title = 'AstraStudio';
   favicon = document.querySelector('link[rel="icon"]') as HTMLLinkElement;
   hidden = true;
   focused = false;
@@ -76,11 +76,11 @@ describe('enabled flag', () => {
     const m = load();
     m.setTabNotificationsEnabled(true);
     m.incrementTabNotification();
-    expect(document.title).toBe('(1) AstraChat');
+    expect(document.title).toBe('(1) AstraStudio');
     m.setTabNotificationsEnabled(false);
-    expect(document.title).toBe('AstraChat');
+    expect(document.title).toBe('AstraStudio');
     jest.advanceTimersByTime(5000);
-    expect(document.title).toBe('AstraChat');
+    expect(document.title).toBe('AstraStudio');
   });
 });
 
@@ -88,7 +88,7 @@ describe('incrementTabNotification', () => {
   it('does nothing while notifications are disabled', () => {
     const m = load();
     m.incrementTabNotification();
-    expect(document.title).toBe('AstraChat');
+    expect(document.title).toBe('AstraStudio');
   });
 
   it('does nothing while the tab is visible and focused', () => {
@@ -97,7 +97,7 @@ describe('incrementTabNotification', () => {
     hidden = false;
     focused = true;
     m.incrementTabNotification();
-    expect(document.title).toBe('AstraChat');
+    expect(document.title).toBe('AstraStudio');
   });
 
   it('counts in the title when the tab is hidden', () => {
@@ -105,7 +105,7 @@ describe('incrementTabNotification', () => {
     m.setTabNotificationsEnabled(true);
     m.incrementTabNotification();
     m.incrementTabNotification();
-    expect(document.title).toBe('(2) AstraChat');
+    expect(document.title).toBe('(2) AstraStudio');
   });
 
   it('a visible but unfocused tab also counts', () => {
@@ -114,7 +114,7 @@ describe('incrementTabNotification', () => {
     hidden = false;
     focused = false;
     m.incrementTabNotification();
-    expect(document.title).toBe('(1) AstraChat');
+    expect(document.title).toBe('(1) AstraStudio');
   });
 
   it('blinks the title every second and does not start a second timer', () => {
@@ -124,9 +124,9 @@ describe('incrementTabNotification', () => {
     m.incrementTabNotification();
     expect(jest.getTimerCount()).toBe(1);
     jest.advanceTimersByTime(1000);
-    expect(document.title).toBe('AstraChat');
+    expect(document.title).toBe('AstraStudio');
     jest.advanceTimersByTime(1000);
-    expect(document.title).toBe('(2) AstraChat');
+    expect(document.title).toBe('(2) AstraStudio');
   });
 
   it('a new notification makes the title visible again', () => {
@@ -134,9 +134,9 @@ describe('incrementTabNotification', () => {
     m.setTabNotificationsEnabled(true);
     m.incrementTabNotification();
     jest.advanceTimersByTime(1000);
-    expect(document.title).toBe('AstraChat');
+    expect(document.title).toBe('AstraStudio');
     m.incrementTabNotification();
-    expect(document.title).toBe('(2) AstraChat');
+    expect(document.title).toBe('(2) AstraStudio');
   });
 });
 
@@ -150,7 +150,7 @@ describe('clearTabNotifications', () => {
 
     m.clearTabNotifications();
 
-    expect(document.title).toBe('AstraChat');
+    expect(document.title).toBe('AstraStudio');
     expect(favicon.href).toBe('http://localhost/original.ico');
     expect(jest.getTimerCount()).toBe(0);
     expect((URL as any).revokeObjectURL).toHaveBeenCalledWith('blob:badge');
@@ -159,7 +159,7 @@ describe('clearTabNotifications', () => {
   it('is harmless when nothing is pending', () => {
     const m = load();
     expect(() => m.clearTabNotifications()).not.toThrow();
-    expect(document.title).toBe('AstraChat');
+    expect(document.title).toBe('AstraStudio');
   });
 
   it('a counter after clear starts from one', () => {
@@ -169,7 +169,7 @@ describe('clearTabNotifications', () => {
     m.incrementTabNotification();
     m.clearTabNotifications();
     m.incrementTabNotification();
-    expect(document.title).toBe('(1) AstraChat');
+    expect(document.title).toBe('(1) AstraStudio');
   });
 });
 
@@ -190,7 +190,7 @@ describe('initTabNotifications', () => {
     document.title = '(3) Чужой заголовок';
     m.initTabNotifications();
     m.clearTabNotifications();
-    expect(document.title).toBe('AstraChat');
+    expect(document.title).toBe('AstraStudio');
   });
 
   it('keeps the default for an empty title', () => {
@@ -198,7 +198,7 @@ describe('initTabNotifications', () => {
     document.title = '   ';
     m.initTabNotifications();
     m.clearTabNotifications();
-    expect(document.title).toBe('AstraChat');
+    expect(document.title).toBe('AstraStudio');
   });
 });
 
@@ -249,7 +249,7 @@ describe('favicon badge', () => {
     m.setTabNotificationsEnabled(true);
     expect(() => m.incrementTabNotification()).not.toThrow();
     await flushPromises();
-    expect(document.title).toBe('(1) AstraChat');
+    expect(document.title).toBe('(1) AstraStudio');
 
     document.head.innerHTML = '<link rel="icon" href="http://localhost/original.ico">';
     jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => null) as any);

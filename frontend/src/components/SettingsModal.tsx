@@ -103,7 +103,7 @@ const settingsSections = [
     id: 'voiceAssistant' as SettingsSection,
     title: 'Голосовой помощник',
     icon: <VoiceAssistantIcon />,
-    description: 'Wake-word и голосовые команды'
+    description: 'Фраза активации и голосовые команды'
   },
   {
     id: 'about' as SettingsSection,
@@ -186,7 +186,7 @@ export default function SettingsModal({
       case 'transcription':
         return <TranscriptionSettings />;
       case 'voiceAssistant':
-        return <VoiceAssistantSettings />;
+        return <VoiceAssistantSettings isDarkMode={isDarkMode} />;
       case 'chats':
         return <ChatSettings isDarkMode={isDarkMode} />;
       case 'about':

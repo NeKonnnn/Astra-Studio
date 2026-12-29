@@ -24,6 +24,7 @@ from backend.app_state import (
     get_model_comparison_models,
     get_rag_chat_top_k,
     get_recent_dialog_history,
+    memory_history_limit,
     rag_client,
     save_dialog_entry,
     stop_generation_flags,
@@ -1872,11 +1873,11 @@ def register_handlers(sio):
             if project_id and project_memory == "project-only":
                 from backend.database.memory_service import get_project_memory_history
 
-                history = await get_project_memory_history(project_id, max_entries=state.memory_max_messages)
+                history = await get_project_memory_history(project_id, max_entries=memory_history_limit())
                 logger.debug(f"[chat_message] project-only история: {len(history)} сообщений из проекта {project_id}")
             else:
                 history = await get_recent_dialog_history(
-                    max_entries=state.memory_max_messages, conversation_id=conversation_id
+                    max_entries=memory_history_limit(), conversation_id=conversation_id
                 )
             # Follow-up по ранее прикреплённым картинкам: подтянуть из истории.
             try:

@@ -39,6 +39,8 @@ services:
       - QUOTA_RAG_SEARCHES_PER_DAY=${QUOTA_RAG_SEARCHES_PER_DAY:-1000}
       - LDAP_ENABLED=${LDAP_ENABLED:-false}
       - DOCKER_ENV=${DOCKER_ENV:-true}
+      - VOICE_PROFILES_DIR=${VOICE_PROFILES_DIR:-/app/uploads/voice_profiles}
+      - VOICE_ID_DIR=${VOICE_ID_DIR:-/app/uploads/voice_id}
       - CONFIG_PATH=${CONFIG_PATH}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - DEBUG=${DEBUG:-false}

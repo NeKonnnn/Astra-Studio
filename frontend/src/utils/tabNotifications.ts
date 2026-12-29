@@ -4,7 +4,7 @@
 
 export const TAB_NOTIFICATIONS_ENABLED_KEY = 'tab_notifications_enabled';
 
-const DEFAULT_TITLE = 'AstraChat';
+const DEFAULT_TITLE = 'AstraStudio';
 const BLINK_INTERVAL_MS = 1000;
 
 let unreadCount = 0;

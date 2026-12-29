@@ -1,46 +1,106 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useTheme } from '@mui/material/styles';
 import {
   Alert,
   Box,
   Button,
   Card,
   CardContent,
-  FormControl,
+  Divider,
   FormControlLabel,
-  InputLabel,
-  MenuItem,
-  Select,
+  IconButton,
+  List,
+  ListItem,
+  ListItemText,
+  Popover,
   Slider,
   Switch,
   TextField,
+  Tooltip,
   Typography,
   Chip,
 } from '@mui/material';
 import RecordVoiceOverIcon from '@mui/icons-material/RecordVoiceOver';
 import MicIcon from '@mui/icons-material/Mic';
+import HelpOutlineIcon from '@mui/icons-material/HelpOutline';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import {
   isWebSpeechAvailable,
   loadVoiceAssistantSettings,
   updateVoiceAssistantSettings,
   VOICE_ASSISTANT_SETTINGS_CHANGED,
   SILERO_VOICE_OPTIONS,
-  type VoiceAssistantSettings,
+  VOICE_ASSISTANT_LANGUAGE_OPTIONS,
+  VOICE_ASSISTANT_TTS_ENGINE_OPTIONS,
+  type VoiceAssistantSettings as VoiceAssistantSettingsState,
   type TtsStatusResponse,
-  type VoiceAssistantTtsEngine,
 } from '../../voiceAssistant';
 import { fetchVaTtsStatus } from '../../voiceAssistant/ttsStatus';
 import { speakConfirmation } from '../../voiceAssistant/ttsConfirm';
 import { MIC_GET_USER_MEDIA } from '../../voiceAssistant/micConstraints';
 import { blobToWav16k } from '../../voiceAssistant/pcmWav';
 import { fetchVoiceIdStatus } from '../../voiceAssistant/voiceCheck';
+import { fetchVoiceProfile } from '../../voiceAssistant/voiceProfile';
 import { VOICE_ASSISTANT_VOICE_ID_CHANGED } from '../../voiceAssistant/types';
 import { authFetch, getApiUrl, API_ENDPOINTS } from '../../config/api';
 import { useAppActions } from '../../contexts/AppContext';
 import { useHotkeyBindings } from '../../hooks/useHotkeyBindings';
+import {
+  getDropdownPopoverPaperSx,
+  getDropdownItemSx,
+  getDropdownTriggerButtonSx,
+  getDropdownTriggerTextSx,
+  getDropdownChevronSx,
+  getDropdownItemStateSx,
+  getFormFieldInputSx,
+} from '../../constants/menuStyles';
+import {
+  MODEL_SETTINGS_LABEL_WRAPPER_SX,
+  MODEL_SETTINGS_HELP_ICON_BUTTON_SX,
+} from '../../constants/modelSettingsStyles';
 
-export default function VoiceAssistantSettings() {
+function HelpLabel({
+  text,
+  help,
+  ariaLabel,
+}: {
+  text: string;
+  help: string;
+  ariaLabel: string;
+}) {
+  return (
+    <Box sx={MODEL_SETTINGS_LABEL_WRAPPER_SX} component="span">
+      {text}
+      <Tooltip title={help} arrow>
+        <IconButton
+          size="small"
+          sx={MODEL_SETTINGS_HELP_ICON_BUTTON_SX}
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          aria-label={ariaLabel}
+        >
+          <HelpOutlineIcon fontSize="small" color="action" />
+        </IconButton>
+      </Tooltip>
+    </Box>
+  );
+}
+
+export default function VoiceAssistantSettings({
+  isDarkMode: isDarkModeProp,
+}: {
+  isDarkMode?: boolean;
+} = {}) {
+  const theme = useTheme();
+  const isDarkMode = isDarkModeProp ?? theme.palette.mode === 'dark';
+  const dropdownItemSx = useMemo(() => getDropdownItemSx(isDarkMode), [isDarkMode]);
+  const dropdownTriggerSx = useMemo(() => getDropdownTriggerButtonSx(isDarkMode), [isDarkMode]);
+  const dropdownTriggerTextSx = useMemo(() => getDropdownTriggerTextSx(isDarkMode), [isDarkMode]);
+  const dropdownChevronSx = useMemo(() => getDropdownChevronSx(isDarkMode), [isDarkMode]);
+  const fieldSx = useMemo(() => getFormFieldInputSx(isDarkMode), [isDarkMode]);
+
   const { bindings, format } = useHotkeyBindings();
-  const [settings, setSettings] = useState<VoiceAssistantSettings>(() =>
+  const [settings, setSettings] = useState<VoiceAssistantSettingsState>(() =>
     loadVoiceAssistantSettings(),
   );
   const [ttsStatus, setTtsStatus] = useState<TtsStatusResponse | null>(null);
@@ -61,6 +121,10 @@ export default function VoiceAssistantSettings() {
   const { showNotification } = useAppActions();
   const webSpeech = isWebSpeechAvailable();
 
+  const [languagePopoverAnchor, setLanguagePopoverAnchor] = useState<HTMLElement | null>(null);
+  const [voicePopoverAnchor, setVoicePopoverAnchor] = useState<HTMLElement | null>(null);
+  const [enginePopoverAnchor, setEnginePopoverAnchor] = useState<HTMLElement | null>(null);
+
   const refreshTts = async () => {
     const st = await fetchVaTtsStatus(true);
     setTtsStatus(st);
@@ -73,18 +137,9 @@ export default function VoiceAssistantSettings() {
   };
 
   const refreshProfile = async () => {
-    try {
-      const r = await authFetch(getApiUrl(API_ENDPOINTS.VOICE_ASSISTANT_VOICE_PROFILE));
-      if (!r.ok) {
-        setProfileExists(false);
-        return;
-      }
-      const data = (await r.json()) as { exists?: boolean; ref_text?: string };
-      setProfileExists(Boolean(data.exists));
-      if (data.ref_text) setRefText(data.ref_text);
-    } catch {
-      setProfileExists(false);
-    }
+    const data = await fetchVoiceProfile();
+    setProfileExists(data.exists);
+    if (data.ref_text) setRefText(data.ref_text);
   };
 
   useEffect(() => {
@@ -96,7 +151,7 @@ export default function VoiceAssistantSettings() {
     return () => window.removeEventListener(VOICE_ASSISTANT_SETTINGS_CHANGED, onChange);
   }, []);
 
-  const patch = (partial: Partial<VoiceAssistantSettings>) => {
+  const patch = (partial: Partial<VoiceAssistantSettingsState>) => {
     const next = updateVoiceAssistantSettings(partial);
     setSettings(next);
   };
@@ -117,6 +172,21 @@ export default function VoiceAssistantSettings() {
 
   const sileroOk = ttsStatus?.available === true;
   const sileroBlocked = ttsStatus?.blocked === true;
+
+  const languageOptions = useMemo(() => {
+    if (VOICE_ASSISTANT_LANGUAGE_OPTIONS.some((o) => o.id === settings.language)) {
+      return VOICE_ASSISTANT_LANGUAGE_OPTIONS;
+    }
+    return [...VOICE_ASSISTANT_LANGUAGE_OPTIONS, { id: settings.language, label: settings.language }];
+  }, [settings.language]);
+
+  const languageLabel =
+    languageOptions.find((o) => o.id === settings.language)?.label || settings.language;
+  const voiceLabel =
+    SILERO_VOICE_OPTIONS.find((o) => o.id === settings.voiceSpeaker)?.label || settings.voiceSpeaker;
+  const engineLabel =
+    VOICE_ASSISTANT_TTS_ENGINE_OPTIONS.find((o) => o.id === settings.ttsEngine)?.label ||
+    settings.ttsEngine;
 
   return (
     <Box sx={{ p: 3 }}>
@@ -184,25 +254,93 @@ export default function VoiceAssistantSettings() {
             label="Голосовое подтверждение / ответы (TTS)"
           />
 
-          <TextField
-            fullWidth
-            size="small"
-            label="Wake-word"
-            value={settings.wakeWord}
-            onChange={(e) => patch({ wakeWord: e.target.value })}
-            sx={{ mt: 2, maxWidth: 360 }}
-            helperText="Фраза активации, например «астра»"
-          />
-
-          <TextField
-            fullWidth
-            size="small"
-            label="Язык распознавания"
-            value={settings.language}
-            onChange={(e) => patch({ language: e.target.value })}
-            sx={{ mt: 2, maxWidth: 360 }}
-            helperText="BCP-47, по умолчанию ru-RU"
-          />
+          <Box
+            sx={{
+              mt: 2.5,
+              display: 'flex',
+              flexDirection: { xs: 'column', sm: 'row' },
+              gap: 2,
+              alignItems: { sm: 'flex-start' },
+              flexWrap: 'wrap',
+            }}
+          >
+            <Box sx={{ maxWidth: { xs: '100%', sm: 260 }, minWidth: { sm: 220 }, flex: { sm: '0 0 auto' }, width: { xs: '100%', sm: 'auto' } }}>
+              <TextField
+                fullWidth
+                size="small"
+                label={
+                  <HelpLabel
+                    text="Фраза активации"
+                    help="Слово, после которого помощник начинает слушать команду. По умолчанию: астра."
+                    ariaLabel="Справка: фраза активации"
+                  />
+                }
+                value={settings.wakeWord}
+                onChange={(e) => patch({ wakeWord: e.target.value })}
+                InputLabelProps={{ shrink: true }}
+                sx={fieldSx}
+              />
+            </Box>
+            <Box sx={{ maxWidth: { xs: '100%', sm: 236 }, minWidth: { sm: 200 }, flex: { sm: '0 0 auto' }, width: { xs: '100%', sm: 'auto' } }}>
+              <TextField
+                fullWidth
+                size="small"
+                label={
+                  <HelpLabel
+                    text="Язык распознавания"
+                    help="На каком языке помощник слушает вашу речь. По умолчанию: русский."
+                    ariaLabel="Справка: язык распознавания"
+                  />
+                }
+                value={languageLabel}
+                onClick={(e) => setLanguagePopoverAnchor(e.currentTarget)}
+                InputLabelProps={{ shrink: true }}
+                InputProps={{
+                  readOnly: true,
+                  endAdornment: (
+                    <ExpandMoreIcon
+                      sx={{
+                        ...dropdownChevronSx,
+                        transform: languagePopoverAnchor ? 'rotate(180deg)' : 'none',
+                        cursor: 'pointer',
+                      }}
+                    />
+                  ),
+                }}
+                sx={{
+                  ...fieldSx,
+                  '& .MuiOutlinedInput-root': { cursor: 'pointer' },
+                  '& .MuiOutlinedInput-input': { cursor: 'pointer' },
+                }}
+              />
+              <Popover
+                open={Boolean(languagePopoverAnchor)}
+                anchorEl={languagePopoverAnchor}
+                onClose={() => setLanguagePopoverAnchor(null)}
+                anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+                transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+                slotProps={{ paper: { sx: getDropdownPopoverPaperSx(languagePopoverAnchor, isDarkMode) } }}
+              >
+                <Box sx={{ py: 0.5, maxHeight: 280, overflowY: 'auto' }}>
+                  {languageOptions.map((lang) => (
+                    <Box
+                      key={lang.id}
+                      onClick={() => {
+                        patch({ language: lang.id });
+                        setLanguagePopoverAnchor(null);
+                      }}
+                      sx={{
+                        ...dropdownItemSx,
+                        ...getDropdownItemStateSx(isDarkMode, settings.language === lang.id),
+                      }}
+                    >
+                      {lang.label}
+                    </Box>
+                  ))}
+                </Box>
+              </Popover>
+            </Box>
+          </Box>
         </CardContent>
       </Card>
 
@@ -222,21 +360,43 @@ export default function VoiceAssistantSettings() {
               label={voiceEnrolled ? 'Голос записан' : 'Голос не записан'}
             />
           </Box>
+          {voiceEnrolled && (
+            <Alert severity="success" sx={{ mb: 2 }}>
+              Слепок голоса сохранён. Помощник слушает только вас, даже после перезапуска.
+            </Alert>
+          )}
+          <List sx={{ p: 0, mb: 2 }}>
           {(voiceLines.length ? voiceLines : [
             'Астра, какая сегодня погода и какие у меня встречи?',
             'Астра, открой новый чат и найди вчерашнее обсуждение.',
             'Астра, поставь таймер на десять минут и напомни размяться.',
-          ]).map((line, i) => (
-            <Box key={line} sx={{ mb: 1.5 }}>
-              <Typography variant="body2" sx={{ mb: 0.5 }}>
-                {i + 1}. {line}
-              </Typography>
+          ]).map((line, i, lines) => (
+            <Box key={line}>
+            <ListItem
+              sx={{
+                px: 0,
+                py: 1.5,
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 2,
+              }}
+            >
+              <ListItemText
+                primary={`${i + 1}. ${line}`}
+                primaryTypographyProps={{ variant: 'body2' }}
+              />
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
+              {voiceClips[i] && (
+                <Chip size="small" color="success" label="есть запись" />
+              )}
               <Button
                 size="small"
                 variant={voiceRecIdx === i ? 'contained' : 'outlined'}
                 color={voiceRecIdx === i ? 'error' : 'primary'}
                 startIcon={<MicIcon />}
                 disabled={voiceRecIdx !== null && voiceRecIdx !== i}
+                sx={{ minWidth: 132 }}
                 onClick={() => {
                   if (voiceRecIdx === i) {
                     voiceRecRef.current?.stop();
@@ -281,11 +441,12 @@ export default function VoiceAssistantSettings() {
               >
                 {voiceRecIdx === i ? 'Стоп' : voiceClips[i] ? 'Перезаписать' : 'Записать'}
               </Button>
-              {voiceClips[i] && (
-                <Chip size="small" sx={{ ml: 1 }} color="success" label="есть запись" />
-              )}
+              </Box>
+            </ListItem>
+            {i < lines.length - 1 && <Divider />}
             </Box>
           ))}
+          </List>
           <Button
             variant="contained"
             sx={{ mr: 1 }}
@@ -353,36 +514,131 @@ export default function VoiceAssistantSettings() {
             Голос озвучки
           </Typography>
 
-          <FormControl size="small" sx={{ mt: 1, minWidth: 220, mr: 2 }}>
-            <InputLabel id="va-voice-label">Голос Silero</InputLabel>
-            <Select
-              labelId="va-voice-label"
-              label="Голос Silero"
-              value={settings.voiceSpeaker}
-              onChange={(e) => patch({ voiceSpeaker: String(e.target.value) })}
+          <List sx={{ p: 0 }}>
+            <ListItem
+              sx={{
+                px: 0,
+                py: 2,
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
             >
-              {SILERO_VOICE_OPTIONS.map((v) => (
-                <MenuItem key={v.id} value={v.id}>
-                  {v.label}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
+              <ListItemText
+                primary={
+                  <HelpLabel
+                    text="Голос Silero"
+                    help="Каким голосом Silero озвучивать ответы помощника."
+                    ariaLabel="Справка: голос Silero"
+                  />
+                }
+                primaryTypographyProps={{ variant: 'body1', fontWeight: 500 }}
+              />
+              <Box sx={{ minWidth: 280 }}>
+                <Box
+                  onClick={(e) => setVoicePopoverAnchor(e.currentTarget)}
+                  sx={dropdownTriggerSx}
+                >
+                  <Typography sx={dropdownTriggerTextSx}>{voiceLabel}</Typography>
+                  <ExpandMoreIcon
+                    sx={{
+                      ...dropdownChevronSx,
+                      transform: voicePopoverAnchor ? 'rotate(180deg)' : 'none',
+                    }}
+                  />
+                </Box>
+                <Popover
+                  open={Boolean(voicePopoverAnchor)}
+                  anchorEl={voicePopoverAnchor}
+                  onClose={() => setVoicePopoverAnchor(null)}
+                  anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+                  transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+                  slotProps={{ paper: { sx: getDropdownPopoverPaperSx(voicePopoverAnchor, isDarkMode) } }}
+                >
+                  <Box sx={{ py: 0.5 }}>
+                    {SILERO_VOICE_OPTIONS.map((voice) => (
+                      <Box
+                        key={voice.id}
+                        onClick={() => {
+                          patch({ voiceSpeaker: voice.id });
+                          setVoicePopoverAnchor(null);
+                        }}
+                        sx={{
+                          ...dropdownItemSx,
+                          ...getDropdownItemStateSx(isDarkMode, settings.voiceSpeaker === voice.id),
+                        }}
+                      >
+                        {voice.label}
+                      </Box>
+                    ))}
+                  </Box>
+                </Popover>
+              </Box>
+            </ListItem>
 
-          <FormControl size="small" sx={{ mt: 1, minWidth: 220 }}>
-            <InputLabel id="va-engine-label">Движок TTS</InputLabel>
-            <Select
-              labelId="va-engine-label"
-              label="Движок TTS"
-              value={settings.ttsEngine}
-              onChange={(e) => patch({ ttsEngine: e.target.value as VoiceAssistantTtsEngine })}
+            <Divider />
+
+            <ListItem
+              sx={{
+                px: 0,
+                py: 2,
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
             >
-              <MenuItem value="auto">Авто (браузер — быстрее)</MenuItem>
-              <MenuItem value="browser">Только браузер</MenuItem>
-              <MenuItem value="silero">Только Silero</MenuItem>
-              <MenuItem value="omnivoice">Мой голос (OmniVoice)</MenuItem>
-            </Select>
-          </FormControl>
+              <ListItemText
+                primary={
+                  <HelpLabel
+                    text="Движок TTS"
+                    help="Какой движок озвучивает ответы: браузер, Silero или ваш голос."
+                    ariaLabel="Справка: движок TTS"
+                  />
+                }
+                primaryTypographyProps={{ variant: 'body1', fontWeight: 500 }}
+              />
+              <Box sx={{ minWidth: 280 }}>
+                <Box
+                  onClick={(e) => setEnginePopoverAnchor(e.currentTarget)}
+                  sx={dropdownTriggerSx}
+                >
+                  <Typography sx={dropdownTriggerTextSx}>{engineLabel}</Typography>
+                  <ExpandMoreIcon
+                    sx={{
+                      ...dropdownChevronSx,
+                      transform: enginePopoverAnchor ? 'rotate(180deg)' : 'none',
+                    }}
+                  />
+                </Box>
+                <Popover
+                  open={Boolean(enginePopoverAnchor)}
+                  anchorEl={enginePopoverAnchor}
+                  onClose={() => setEnginePopoverAnchor(null)}
+                  anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+                  transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+                  slotProps={{ paper: { sx: getDropdownPopoverPaperSx(enginePopoverAnchor, isDarkMode) } }}
+                >
+                  <Box sx={{ py: 0.5 }}>
+                    {VOICE_ASSISTANT_TTS_ENGINE_OPTIONS.map((engine) => (
+                      <Box
+                        key={engine.id}
+                        onClick={() => {
+                          patch({ ttsEngine: engine.id });
+                          setEnginePopoverAnchor(null);
+                        }}
+                        sx={{
+                          ...dropdownItemSx,
+                          ...getDropdownItemStateSx(isDarkMode, settings.ttsEngine === engine.id),
+                        }}
+                      >
+                        {engine.label}
+                      </Box>
+                    ))}
+                  </Box>
+                </Popover>
+              </Box>
+            </ListItem>
+          </List>
 
           <Box sx={{ mt: 2, maxWidth: 360 }}>
             <Typography variant="body2" gutterBottom>
@@ -445,6 +701,17 @@ export default function VoiceAssistantSettings() {
               label={profileExists ? 'Образец записан' : 'Образец не записан'}
             />
           </Box>
+          {profileExists && (
+            <Alert severity="success" sx={{ mb: 1 }}>
+              Ваш голос записан и используется для озвучки OmniVoice
+              {settings.ttsEngine === 'omnivoice' ? '.' : '. Чтобы включить его, выберите «Мой голос (OmniVoice)» в движке TTS.'}
+            </Alert>
+          )}
+          {!profileExists && settings.ttsEngine === 'omnivoice' && (
+            <Alert severity="warning" sx={{ mb: 1 }}>
+              Выбран движок «Мой голос (OmniVoice)», но образец не найден. Запишите голос ещё раз.
+            </Alert>
+          )}
           {(ttsStatus?.omnivoice?.hint || ttsStatus?.omnivoice?.error) && (
             <Alert
               severity={ttsStatus?.omnivoice?.available ? 'info' : 'warning'}
@@ -454,15 +721,24 @@ export default function VoiceAssistantSettings() {
             </Alert>
           )}
 
-          <TextField
-            fullWidth
-            size="small"
-            label="Текст образца (необязательно)"
-            value={refText}
-            onChange={(e) => setRefText(e.target.value)}
-            sx={{ mb: 1, maxWidth: 480 }}
-            helperText="Что вы произнесёте при записи — повышает качество клона"
-          />
+          <Box sx={{ mt: 2, mb: 2.5, maxWidth: { xs: '100%', sm: 360 } }}>
+            <TextField
+              fullWidth
+              size="small"
+              label={
+                <HelpLabel
+                  text="Текст образца"
+                  help="Необязательно. Напишите фразу, которую произнесёте при записи — так голос получится точнее."
+                  ariaLabel="Справка: текст образца"
+                />
+              }
+              value={refText}
+              onChange={(e) => setRefText(e.target.value)}
+              placeholder="Например: Привет, это мой голос"
+              InputLabelProps={{ shrink: true }}
+              sx={fieldSx}
+            />
+          </Box>
 
           <Button
             variant={recording ? 'contained' : 'outlined'}
@@ -540,22 +816,6 @@ export default function VoiceAssistantSettings() {
           >
             Удалить образец
           </Button>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardContent>
-          <Typography variant="subtitle1" gutterBottom>
-            Примеры
-          </Typography>
-          <Typography variant="body2" color="text.secondary" component="div">
-            <ul style={{ margin: 0, paddingLeft: 18 }}>
-              <li>«Астра, создай чат»</li>
-              <li>«Астра, какая погода?» — live-ответ с озвучкой</li>
-              <li>Во время ответа можно перебить речь — генерация остановится</li>
-              <li>«Астра, выключи помощника»</li>
-            </ul>
-          </Typography>
         </CardContent>
       </Card>
     </Box>

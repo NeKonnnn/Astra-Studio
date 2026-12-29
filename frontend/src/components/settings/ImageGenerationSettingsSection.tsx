@@ -33,7 +33,7 @@ import {
   Delete as DeleteIcon,
   Fullscreen as FullscreenIcon,
 } from '@mui/icons-material';
-import { getApiUrl } from '../../config/api';
+import { authFetch, getApiUrl } from '../../config/api';
 import { useAppActions } from '../../contexts/AppContext';
 import { MODEL_SETTINGS_CARD_SX, MODEL_SETTINGS_SECTION_TITLE_SX } from '../../constants/modelSettingsStyles';
 import {
@@ -130,6 +130,7 @@ export default function ImageGenerationSettingsSection({
   const [defaultPresetId, setDefaultPresetId] = useState('');
   const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
   const [loadingStatus, setLoadingStatus] = useState(true);
+  const [statusError, setStatusError] = useState<string | null>(null);
 
   // Генерация
   const [selectedPresetId, setSelectedPresetId] = useState('');
@@ -167,12 +168,14 @@ export default function ImageGenerationSettingsSection({
   const loadStatus = useCallback(async () => {
     setLoadingStatus(true);
     try {
-      const r = await fetch(getApiUrl('/api/image-generation/status'));
+      const r = await authFetch(getApiUrl('/api/image-generation/status'));
       if (!r.ok) throw new Error(String(r.status));
       const data = (await r.json()) as StatusPayload;
       setStatus(data);
-    } catch {
+      setStatusError(null);
+    } catch (e) {
       setStatus(null);
+      setStatusError(e instanceof Error ? e.message : 'status');
     } finally {
       setLoadingStatus(false);
     }
@@ -180,7 +183,7 @@ export default function ImageGenerationSettingsSection({
 
   const loadPresets = useCallback(async () => {
     try {
-      const r = await fetch(getApiUrl('/api/image-generation/presets'));
+      const r = await authFetch(getApiUrl('/api/image-generation/presets'));
       if (!r.ok) return;
       const data = await r.json();
       const list = Array.isArray(data.presets) ? data.presets : [];
@@ -195,7 +198,7 @@ export default function ImageGenerationSettingsSection({
 
   const loadWorkflows = useCallback(async () => {
     try {
-      const r = await fetch(getApiUrl('/api/image-generation/workflows'));
+      const r = await authFetch(getApiUrl('/api/image-generation/workflows'));
       if (!r.ok) return;
       const data = await r.json();
       setWorkflows(Array.isArray(data) ? data : []);
@@ -251,7 +254,7 @@ export default function ImageGenerationSettingsSection({
       if (negativePrompt.trim()) body.negative_prompt = negativePrompt.trim();
       if (referenceDataUri) body.reference_image_data_uri = referenceDataUri;
 
-      const r = await fetch(getApiUrl('/api/image-generation/generate'), {
+      const r = await authFetch(getApiUrl('/api/image-generation/generate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -295,7 +298,7 @@ export default function ImageGenerationSettingsSection({
   const loadWorkflowIntoEditor = async (filename: string) => {
     setWfBusy(true);
     try {
-      const r = await fetch(getApiUrl(`/api/image-generation/workflows/${encodeURIComponent(filename)}`));
+      const r = await authFetch(getApiUrl(`/api/image-generation/workflows/${encodeURIComponent(filename)}`));
       if (!r.ok) throw new Error(String(r.status));
       const data = await r.json();
       setWfFilename(filename);
@@ -319,7 +322,7 @@ export default function ImageGenerationSettingsSection({
       } else {
         throw new Error('Вставьте JSON workflow или выберите файл');
       }
-      const r = await fetch(getApiUrl('/api/image-generation/workflows/analyze'), {
+      const r = await authFetch(getApiUrl('/api/image-generation/workflows/analyze'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -339,7 +342,7 @@ export default function ImageGenerationSettingsSection({
     setWfBusy(true);
     try {
       const workflow = JSON.parse(wfJson);
-      const r = await fetch(getApiUrl('/api/image-generation/workflows'), {
+      const r = await authFetch(getApiUrl('/api/image-generation/workflows'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ filename: wfFilename, workflow }),
@@ -374,7 +377,7 @@ export default function ImageGenerationSettingsSection({
 
   const saveCustomPresets = async (nextPresets: CustomPresetDraft[], defId: string) => {
     try {
-      const r = await fetch(getApiUrl('/api/image-generation/user-presets'), {
+      const r = await authFetch(getApiUrl('/api/image-generation/user-presets'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ presets: nextPresets.filter((p) => p.custom), default_preset_id: defId }),
@@ -426,11 +429,16 @@ export default function ImageGenerationSettingsSection({
     setPresetDialogOpen(true);
   };
 
-  const comfyUrl = status?.comfyui_public_url || 'http://127.0.0.1:8188';
+  const comfyUrl = status?.comfyui_public_url || 'http://localhost:8188';
 
   const statusAlerts = (
     <>
-      {!status?.enabled && (
+      {statusError && (
+        <Alert severity="error" sx={{ mb: 1 }}>
+          Не удалось получить статус генерации изображений.
+        </Alert>
+      )}
+      {!statusError && status && !status.enabled && (
         <Alert severity="info" sx={{ mb: 1 }}>
           Выключено: в <code>config.yml</code> задайте <code>image_generation.enabled: true</code>.
         </Alert>

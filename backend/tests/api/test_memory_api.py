@@ -53,6 +53,7 @@ def _memory_state(monkeypatch):
     monkeypatch.setattr(module.state, "memory_max_messages", 20)
     monkeypatch.setattr(module.state, "memory_include_system_prompts", True)
     monkeypatch.setattr(module.state, "memory_clear_on_restart", False)
+    monkeypatch.setattr(module.state, "memory_unlimited", False)
 
 
 class TestHistory:
@@ -187,7 +188,12 @@ class TestSettings:
     async def test_read(self, make_client):
         response = await make_client(module.router).get("/api/memory/settings")
 
-        assert response.json() == {"max_messages": 20, "include_system_prompts": True, "clear_on_restart": False}
+        assert response.json() == {
+            "max_messages": 20,
+            "include_system_prompts": True,
+            "clear_on_restart": False,
+            "unlimited_memory": False,
+        }
 
     async def test_update_changes_state_and_persists(self, make_client, monkeypatch):
         saved = []
@@ -195,12 +201,12 @@ class TestSettings:
 
         response = await make_client(module.router).put(
             "/api/memory/settings",
-            json={"max_messages": 5, "include_system_prompts": False, "clear_on_restart": True},
+            json={"max_messages": 5, "include_system_prompts": False, "clear_on_restart": True, "unlimited_memory": True},
         )
 
         assert response.status_code == 200
-        assert (module.state.memory_max_messages, module.state.memory_include_system_prompts, module.state.memory_clear_on_restart) == (5, False, True)
-        assert saved == [{"memory_max_messages": 5, "memory_include_system_prompts": False, "memory_clear_on_restart": True}]
+        assert (module.state.memory_max_messages, module.state.memory_include_system_prompts, module.state.memory_clear_on_restart, module.state.memory_unlimited) == (5, False, True, True)
+        assert saved == [{"memory_max_messages": 5, "memory_include_system_prompts": False, "memory_clear_on_restart": True, "memory_unlimited": True}]
 
     async def test_update_uses_defaults_for_missing_fields(self, make_client, monkeypatch):
         monkeypatch.setattr(module, "save_app_settings", lambda data: None)

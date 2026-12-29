@@ -68,6 +68,7 @@ class MemorySettings(BaseModel):
     max_messages: int = 20
     include_system_prompts: bool = True
     clear_on_restart: bool = False
+    unlimited_memory: bool = False
 
 
 class ModelLoadRequest(BaseModel):

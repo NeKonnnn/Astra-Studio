@@ -178,6 +178,8 @@ services:
       - ./silero_models:/app/silero_models
       - ./diarize_models:/app/diarize_models
       - ./surya_models:/app/surya_models
+      # Coding agent workspace (host → container; см. coding_agent.path_aliases / default_workspace)
+      - ${CODING_WORKSPACE_HOST:-./coding_workspace}:/workspaces/test_CLI
     environment:
       - PYTHONPATH=/app
       - ASTRA_VERSION=${ASTRA_VERSION:-latest}
@@ -186,6 +188,9 @@ services:
       - ASTRA_HOST_ROOT_ON_HOST=${ASTRA_HOST_ROOT_ON_HOST:-}
       - ASTRA_GITHUB_REPO=${ASTRA_GITHUB_REPO:-NeKonnnn/Astra-Studio}
       - ASTRA_GITHUB_REF=${ASTRA_GITHUB_REF:-main}
+      - ASTRA_UPDATE_NOTIFY_ENABLED=${ASTRA_UPDATE_NOTIFY_ENABLED:-true}
+      - ASTRA_UPDATE_CHECK_INTERVAL_SEC=${ASTRA_UPDATE_CHECK_INTERVAL_SEC:-900}
+      - ASTRA_UPDATE_CHECK_TTL_SEC=${ASTRA_UPDATE_CHECK_TTL_SEC:-600}
       - ASTRA_PROFILE=${ASTRA_PROFILE:-full}
       - ASTRA_LLM_VARIANT=${ASTRA_LLM_VARIANT:-cuda}
       - HF_TOKEN=${HF_TOKEN:-}
@@ -222,6 +227,8 @@ services:
       - SVC_STT_URL=http://stt-service:8000
       - SVC_TTS_URL=http://tts-service:8000
       - SVC_OMNIVOICE_URL=${SVC_OMNIVOICE_URL:-http://omnivoice-service:8000}
+      - VOICE_PROFILES_DIR=${VOICE_PROFILES_DIR:-/app/uploads/voice_profiles}
+      - VOICE_ID_DIR=${VOICE_ID_DIR:-/app/uploads/voice_id}
       - SVC_OCR_URL=http://ocr-service:8000
       - SVC_DIARIZATION_URL=http://diarization-service:8000
       - DOCKER_ENV=${DOCKER_ENV:-true}
@@ -279,7 +286,12 @@ services:
       # Дефолт эмбеддинга для entity RAG (агент/БЗ/проект): FRIDA легче и быстрее Giga
       - RAG_ENTITY_EMBEDDING_MODEL=${RAG_ENTITY_EMBEDDING_MODEL:-local/FRIDA}
       # ComfyUI в compose: бэкенд ходит на сервис comfyui (перекрывает comfyui_base_url из YAML при генерации картинок)
+      - IMAGE_GEN_ENABLED=${IMAGE_GEN_ENABLED:-true}
       - IMAGE_GEN_COMFYUI_URL=${IMAGE_GEN_COMFYUI_URL:-http://comfyui:8188}
+      - IMAGE_GEN_COMFYUI_PUBLIC_URL=${IMAGE_GEN_COMFYUI_PUBLIC_URL:-http://localhost:8188}
+      - VIDEO_GEN_ENABLED=${VIDEO_GEN_ENABLED:-true}
+      - VIDEO_GEN_COMFYUI_URL=${VIDEO_GEN_COMFYUI_URL:-http://comfyui:8188}
+      - VIDEO_GEN_COMFYUI_PUBLIC_URL=${VIDEO_GEN_COMFYUI_PUBLIC_URL:-http://localhost:8188}
       # MCP Open-WebSearch: в Docker — HTTP к контейнеру mcp-websearch (stdio/npx только для локальной разработки).
       # Поля сервера читаются из MCP_SERVER_<ID>_* (см. McpPlatformConfig._apply_per_server_env).
       - MCP_SERVER_WEBSEARCH_ENABLED=${MCP_SERVER_WEBSEARCH_ENABLED:-true}

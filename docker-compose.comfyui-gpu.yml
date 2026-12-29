@@ -1,0 +1,13 @@
+# ComfyUI на GPU, даже если LLM оставлен на CPU.
+# Нужен, когда стек поднят с docker-compose.cpu.yml (например RTX 50xx, где llama.cpp пока на CPU),
+# а видеокарта при этом доступна Docker.
+#   docker compose -f docker-compose.yml -f docker-compose.cpu.yml -f docker-compose.comfyui-gpu.yml --profile vision up -d
+
+services:
+  comfyui:
+    gpus: all
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - COMFYUI_FORCE_CPU=0
+      - COMFYUI_ENABLE_CORS_HEADER=${COMFYUI_ENABLE_CORS_HEADER:-1}
+      - COMFYUI_CORS_HEADER=${COMFYUI_CORS_HEADER:-*}

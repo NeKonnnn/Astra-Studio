@@ -1,4 +1,5 @@
 import {
+  VOICE_ASSISTANT_LANGUAGE_OPTIONS,
   VOICE_ASSISTANT_SETTINGS_CHANGED,
   type VoiceAssistantSettings,
   type VoiceAssistantTtsEngine,
@@ -23,6 +24,21 @@ function normalizeTtsEngine(v: unknown): VoiceAssistantTtsEngine {
   return 'auto';
 }
 
+/** Приводит сохранённый код языка к BCP-47 из списка распознавания. */
+export function normalizeVoiceAssistantLanguage(raw: unknown): string {
+  const value = String(raw || '').trim();
+  if (!value) return DEFAULT_VOICE_ASSISTANT_SETTINGS.language;
+  const lower = value.toLowerCase().replace(/_/g, '-');
+  const exact = VOICE_ASSISTANT_LANGUAGE_OPTIONS.find((o) => o.id.toLowerCase() === lower);
+  if (exact) return exact.id;
+  const prefix = lower.split('-')[0];
+  const byPrefix = VOICE_ASSISTANT_LANGUAGE_OPTIONS.find(
+    (o) => o.id.toLowerCase().split('-')[0] === prefix,
+  );
+  if (byPrefix) return byPrefix.id;
+  return value;
+}
+
 export function loadVoiceAssistantSettings(): VoiceAssistantSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -44,7 +60,9 @@ export function loadVoiceAssistantSettings(): VoiceAssistantSettings {
       wakeWord:
         String(parsed.wakeWord || DEFAULT_VOICE_ASSISTANT_SETTINGS.wakeWord).trim() || 'астра',
       confirmTts: parsed.confirmTts !== false,
-      language: String(parsed.language || DEFAULT_VOICE_ASSISTANT_SETTINGS.language),
+      language: normalizeVoiceAssistantLanguage(
+        parsed.language || DEFAULT_VOICE_ASSISTANT_SETTINGS.language,
+      ),
       voiceSpeaker: String(
         parsed.voiceSpeaker || legacySpeaker || DEFAULT_VOICE_ASSISTANT_SETTINGS.voiceSpeaker,
       ),
@@ -67,7 +85,7 @@ export function saveVoiceAssistantSettings(next: VoiceAssistantSettings): void {
     enabled: Boolean(next.enabled),
     wakeWord: String(next.wakeWord || 'астра').trim() || 'астра',
     confirmTts: next.confirmTts !== false,
-    language: String(next.language || 'ru-RU'),
+    language: normalizeVoiceAssistantLanguage(next.language || 'ru-RU'),
     voiceSpeaker: String(next.voiceSpeaker || 'baya'),
     voiceId: String(next.voiceId || 'ru'),
     speechRate:

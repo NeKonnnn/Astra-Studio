@@ -21,11 +21,11 @@ from typing import Optional
 import numpy as np
 
 from backend.settings.logging import get_logger
+from backend.voice_assistant.storage import voice_id_root
 
 logger = get_logger(__name__)
 
-_default_root = Path(__file__).resolve().parents[2] / "uploads" / "voice_id"
-ROOT = Path(os.getenv("VOICE_ID_DIR", str(_default_root)))
+ROOT = voice_id_root()
 MODEL = ROOT / "voxceleb_resnet34_LM.onnx"
 
 URL = (

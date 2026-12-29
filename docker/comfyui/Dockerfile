@@ -26,6 +26,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
+# CPU-режим: Triton при отсутствии драйвера кидает RuntimeError, а не ImportError.
+RUN python -c "import sysconfig; from pathlib import Path; p=Path(sysconfig.get_paths()['purelib'])/'comfy_kitchen'/'backends'/'triton'/'__init__.py'; t=p.read_text(encoding='utf-8'); old='except ImportError as e:'; assert old in t, p; p.write_text(t.replace(old, 'except Exception as e:', 1), encoding='utf-8')"
+
 COPY entrypoint.sh /entrypoint.sh
 RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 

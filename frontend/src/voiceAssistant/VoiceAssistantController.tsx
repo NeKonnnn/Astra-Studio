@@ -27,6 +27,7 @@ import { WhisperFallbackListener } from './whisperFallback';
 import { looksLikeNoiseTranscript } from './noiseFilter';
 import { SpeakerMicGate } from './speakerMic';
 import { checkOwnerPcm, fetchVoiceIdStatus } from './voiceCheck';
+import { fetchVoiceProfile } from './voiceProfile';
 import VoiceAssistantStatusChip from './VoiceAssistantStatusChip';
 import { vaLog, vaWarn } from './log';
 import {
@@ -631,6 +632,16 @@ export default function VoiceAssistantController() {
           tts.omnivoice?.hint ||
             'OmniVoice недоступен. Запустите: docker compose up -d omnivoice-service',
         );
+      }
+      if (settings.ttsEngine === 'omnivoice') {
+        const profile = await fetchVoiceProfile();
+        if (cancelled) return;
+        if (!profile.exists) {
+          depsRef.current.showNotification(
+            'warning',
+            'Образец голоса для OmniVoice не найден. Запишите голос в настройках.',
+          );
+        }
       }
 
       vaLog('starting', {

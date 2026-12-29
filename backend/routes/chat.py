@@ -18,6 +18,7 @@ from backend.app_state import (
     get_current_model_path,
     get_model_comparison_models,
     get_recent_dialog_history,
+    memory_history_limit,
     minio_client,
     recognize_speech_from_file,
     save_dialog_entry,
@@ -153,7 +154,7 @@ async def chat_with_ai(
             raise HTTPException(status_code=403, detail="Нет доступа к этому диалогу")
         conv_id = (message.conversation_id or "").strip() or f"voice_{current_user['user_id']}"
         history = (
-            await get_recent_dialog_history(max_entries=state.memory_max_messages, conversation_id=conv_id)
+            await get_recent_dialog_history(max_entries=memory_history_limit(), conversation_id=conv_id)
             if get_recent_dialog_history
             else []
         )
@@ -745,7 +746,7 @@ async def websocket_chat(websocket: WebSocket):
             user_message = data.get("message", "")
             streaming = data.get("streaming", True)
             history = (
-                await get_recent_dialog_history(max_entries=state.memory_max_messages, conversation_id=ws_conv_id)
+                await get_recent_dialog_history(max_entries=memory_history_limit(), conversation_id=ws_conv_id)
                 if get_recent_dialog_history
                 else []
             )
@@ -1086,7 +1087,7 @@ async def _process_audio(
             return
         await websocket.send_text(json.dumps({"type": "speech_recognized", "text": text}))
         history = (
-            await get_recent_dialog_history(max_entries=state.memory_max_messages, conversation_id=conversation_id)
+            await get_recent_dialog_history(max_entries=memory_history_limit(), conversation_id=conversation_id)
             if get_recent_dialog_history
             else []
         )

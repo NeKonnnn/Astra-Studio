@@ -112,7 +112,7 @@ export function defineSidebarSuite(
     describe('шапка и свёрнутая рельса', () => {
       it('раскрытый: показывает бренд и кнопку «Свернуть панель», она вызывает onToggle', () => {
         const { props } = renderSidebar();
-        expect(screen.getByText('AstraChat')).toBeInTheDocument();
+        expect(screen.getByText('AstraStudio')).toBeInTheDocument();
         fireEvent.click(screen.getByLabelText('Свернуть панель'));
         expect(props.onToggle).toHaveBeenCalledTimes(1);
         expect(screen.getByPlaceholderText('Поиск в чатах')).toBeInTheDocument();
@@ -120,7 +120,7 @@ export function defineSidebarSuite(
 
       it('свёрнутый: бренда, поиска и списков нет, «Открыть панель» вызывает onToggle', () => {
         const { props } = renderSidebar({ open: false });
-        expect(screen.queryByText('AstraChat')).toBeNull();
+        expect(screen.queryByText('AstraStudio')).toBeNull();
         expect(screen.queryByPlaceholderText('Поиск в чатах')).toBeNull();
         expect(screen.queryByText('Все чаты')).toBeNull();
         expect(screen.queryByText('Проекты')).toBeNull();

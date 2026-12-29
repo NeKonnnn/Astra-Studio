@@ -878,7 +878,7 @@ export default function Sidebar({ open, onToggle, isDarkMode, onToggleTheme, onH
               </Box>
               <Box>
                 <Typography variant="subtitle1" fontWeight="bold" sx={{ lineHeight: 1.2, fontSize: '1.05rem' }}>
-                  AstraChat
+                  AstraStudio
                 </Typography>
               </Box>
             </Box>

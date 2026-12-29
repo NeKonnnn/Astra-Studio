@@ -26,7 +26,7 @@ import {
   Restore as RestoreIcon,
 } from '@mui/icons-material';
 import { useAppActions } from '../../contexts/AppContext';
-import { getApiUrl, getAuthFetchHeaders } from '../../config/api';
+import { authFetch, getApiUrl } from '../../config/api';
 import ClampedNumberField from '../ClampedNumberField';
 import {
   MODEL_SETTINGS_LABEL_WRAPPER_SX,
@@ -58,9 +58,7 @@ export default function GeneralSettings({ isDarkMode, onToggleTheme }: GeneralSe
 
   const loadMemorySettings = async () => {
     try {
-      const response = await fetch(getApiUrl('/api/memory/settings'), {
-        headers: getAuthFetchHeaders(),
-      });
+      const response = await authFetch(getApiUrl('/api/memory/settings'));
       if (response.ok) {
         const data = await response.json();
         confirmedSettingsRef.current = { ...confirmedSettingsRef.current, ...data };
@@ -73,9 +71,9 @@ export default function GeneralSettings({ isDarkMode, onToggleTheme }: GeneralSe
 
   const saveMemorySettings = async (newSettings: typeof memorySettings) => {
     try {
-      const response = await fetch(getApiUrl('/api/memory/settings'), {
+      const response = await authFetch(getApiUrl('/api/memory/settings'), {
         method: 'PUT',
-        headers: getAuthFetchHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newSettings),
       });
       

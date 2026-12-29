@@ -151,6 +151,14 @@ agentic_max_iterations: int = 2
 memory_max_messages: int = 20
 memory_include_system_prompts: bool = True
 memory_clear_on_restart: bool = False
+memory_unlimited: bool = False
+
+
+def memory_history_limit() -> int | None:
+    """Сколько последних сообщений брать в контекст. None — без ограничения."""
+    if memory_unlimited:
+        return None
+    return memory_max_messages
 
 
 def _env_rag_pipeline_bool(name: str, default: bool = False) -> bool:
@@ -314,7 +322,7 @@ SETTINGS_FILE = _resolve_settings_file()
 def load_app_settings() -> dict:
     """Загрузить настройки приложения из файла"""
     global current_transcription_engine, current_transcription_language
-    global memory_max_messages, memory_include_system_prompts, memory_clear_on_restart
+    global memory_max_messages, memory_include_system_prompts, memory_clear_on_restart, memory_unlimited
     global current_rag_strategy, agentic_rag_enabled, agentic_max_iterations
     global rag_query_fix_typos, rag_multi_query_enabled, rag_hyde_enabled, rag_chat_top_k
     global rag_chunking_strategy, rag_chunk_size, rag_chunk_overlap, rag_similarity_threshold
@@ -330,6 +338,7 @@ def load_app_settings() -> dict:
             memory_max_messages = data.get("memory_max_messages", 20)
             memory_include_system_prompts = data.get("memory_include_system_prompts", True)
             memory_clear_on_restart = data.get("memory_clear_on_restart", False)
+            memory_unlimited = bool(data.get("memory_unlimited", False))
             current_rag_strategy = data.get("rag_strategy", "auto")
             if current_rag_strategy == "reranking":
                 current_rag_strategy = "hybrid"
@@ -418,6 +427,7 @@ def load_app_settings() -> dict:
         "memory_max_messages": memory_max_messages,
         "memory_include_system_prompts": memory_include_system_prompts,
         "memory_clear_on_restart": memory_clear_on_restart,
+        "memory_unlimited": memory_unlimited,
         "rag_strategy": current_rag_strategy,
         "agentic_rag_enabled": agentic_rag_enabled,
         "agentic_max_iterations": agentic_max_iterations,

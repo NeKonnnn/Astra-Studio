@@ -9,12 +9,11 @@ from typing import Any, Dict, Optional, Tuple
 import httpx
 
 from backend.settings.logging import get_logger
+from backend.voice_assistant.storage import voice_profiles_root
 
 logger = get_logger(__name__)
 
-# Локально (Windows) uploads рядом с репо; в Docker — /app/uploads
-_default_profiles = Path(__file__).resolve().parents[2] / "uploads" / "voice_profiles"
-PROFILES_ROOT = Path(os.getenv("VOICE_PROFILES_DIR", str(_default_profiles)))
+PROFILES_ROOT = voice_profiles_root()
 
 
 def omnivoice_base_url() -> str:

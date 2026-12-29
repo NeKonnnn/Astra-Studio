@@ -17,7 +17,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   localStorage.clear();
   document.head.innerHTML = '<link rel="icon" href="http://localhost/original.ico">';
-  document.title = 'AstraChat';
+  document.title = 'AstraStudio';
   favicon = document.querySelector('link[rel="icon"]') as HTMLLinkElement;
   Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
   jest.spyOn(document, 'hasFocus').mockImplementation(() => false);
@@ -80,6 +80,6 @@ describe('tabNotifications: недостающие ветки', () => {
     await flush();
     expect(URL.createObjectURL).not.toHaveBeenCalled();
     expect(favicon.href).toBe('http://localhost/original.ico');
-    expect(document.title).toBe('(1) AstraChat');
+    expect(document.title).toBe('(1) AstraStudio');
   });
 });
