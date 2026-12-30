@@ -17,13 +17,18 @@ export type LiveAskHandlers = {
   onToken?: (chunk: string, full: string) => void;
   onDone?: (full: string) => void;
   onError?: (error: string) => void;
+  onStatus?: (phase: string) => void;
   /** Озвучка ждёт проверки голоса; false — оборвать без TTS. */
   waitUntilSpeak?: Promise<boolean>;
+  /** MCP tool_ids текущего чата (`server:mcp:{id}`). */
+  toolIds?: string[];
+  chatId?: string | null;
 };
 
 export type LiveAskHandle = {
   abort: () => void;
   done: Promise<string>;
+  aborted: () => boolean;
 };
 
 /** Запустить streaming ask; токены озвучиваются по предложениям. */
@@ -91,7 +96,11 @@ export function startLiveAsk(
       const resp = await fetch(getApiUrl(API_ENDPOINTS.VOICE_ASSISTANT_ASK_STREAM), {
         method: 'POST',
         headers,
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({
+          text,
+          tool_ids: handlers?.toolIds || [],
+          chat_id: handlers?.chatId || undefined,
+        }),
         signal: controller.signal,
         credentials: 'include',
       });
@@ -119,13 +128,15 @@ export function startLiveAsk(
           if (!line) continue;
           const raw = line.slice(5).trim();
           if (!raw) continue;
-          let evt: { type?: string; chunk?: string; text?: string; error?: string };
+          let evt: { type?: string; chunk?: string; text?: string; error?: string; phase?: string };
           try {
             evt = JSON.parse(raw);
           } catch {
             continue;
           }
-          if (evt.type === 'token' && evt.chunk) {
+          if (evt.type === 'status' && evt.phase) {
+            handlers?.onStatus?.(evt.phase);
+          } else if (evt.type === 'token' && evt.chunk) {
             full = evt.text || full + evt.chunk;
             sentenceBuf += evt.chunk;
             handlers?.onToken?.(evt.chunk, full);
@@ -172,5 +183,5 @@ export function startLiveAsk(
     }
   })();
 
-  return { abort, done };
+  return { abort, done, aborted: () => aborted };
 }

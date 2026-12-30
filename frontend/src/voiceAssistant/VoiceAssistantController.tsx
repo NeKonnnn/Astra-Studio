@@ -3,9 +3,12 @@ import { useNavigate } from 'react-router-dom';
 import { useAppActions, useAppContext } from '../contexts/AppContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useSocket } from '../contexts/SocketContext';
+import { useFeatureAccess } from '../hooks/useFeatureAccess';
+import { getMcpToolIdsForChat } from '../mcp/selectionStorage';
 import { executeVoiceIntent } from './intentExecutor';
 import { looksLikeIncompleteVoiceCommand, looksLikeVoiceCommand } from './commandShape';
 import { matchLocalIntent } from './intentMatcher';
+import { enableMcpServerForVoiceChat, extractMcpTask } from './mcpVoice';
 import { parseIntentRemote } from './parseRemote';
 import { startLiveAsk, type LiveAskHandle } from './liveAsk';
 import {
@@ -57,6 +60,7 @@ export default function VoiceAssistantController() {
   const { createChat, setCurrentChat, deleteChat, showNotification } = useAppActions();
   const { sendMessage, stopGeneration } = useSocket();
   const { token } = useAuth();
+  const { canUseMcp } = useFeatureAccess();
 
   const [settings, setSettings] = useState<VoiceAssistantSettings>(() =>
     loadVoiceAssistantSettings(),
@@ -79,6 +83,7 @@ export default function VoiceAssistantController() {
     stopGeneration,
     showNotification,
     token,
+    canUseMcp,
   });
   const commandBufferRef = useRef('');
   const commandTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -112,6 +117,7 @@ export default function VoiceAssistantController() {
     stopGeneration,
     showNotification,
     token,
+    canUseMcp,
   };
 
   const publishStatus = useCallback((patch: Partial<VoiceAssistantStatus>) => {
@@ -196,8 +202,50 @@ export default function VoiceAssistantController() {
         // Локальный match — без сети (быстрые UI-команды)
         let intent = matchLocalIntent(text);
         let source: 'local' | 'remote' | 'ask' | null = intent ? 'local' : null;
-        // Remote parse только если фраза похожа на команду. Вопросы идут сразу в ask.
-        if (!intent && looksLikeVoiceCommand(text)) {
+        let askText = text;
+        const mcpTask = intent ? null : extractMcpTask(text);
+
+        if (mcpTask) {
+          if (!d.canUseMcp) {
+            if (!(await ownerPromise)) {
+              ignoreNotOwner();
+              return;
+            }
+            const msg = 'MCP недоступен';
+            appendVaHistory('assistant', msg, 'confirm');
+            publishStatus({ lastAnswer: msg, lastError: 'mcp_forbidden' });
+            await speakConfirmation(msg);
+            return;
+          }
+          const chatId = stateRef.current.currentChatId;
+          if (!chatId) {
+            if (!(await ownerPromise)) {
+              ignoreNotOwner();
+              return;
+            }
+            const msg = 'Нет активного чата';
+            appendVaHistory('assistant', msg, 'confirm');
+            publishStatus({ lastAnswer: msg, lastError: 'no_chat' });
+            await speakConfirmation(msg);
+            return;
+          }
+          const enabled = await enableMcpServerForVoiceChat(chatId, mcpTask.server);
+          if (!enabled.ok) {
+            if (!(await ownerPromise)) {
+              ignoreNotOwner();
+              return;
+            }
+            appendVaHistory('assistant', enabled.confirmPhrase, 'confirm');
+            publishStatus({ lastAnswer: enabled.confirmPhrase, lastError: 'mcp_not_found' });
+            await speakConfirmation(enabled.confirmPhrase);
+            return;
+          }
+          askText = mcpTask.task;
+          intent = null;
+          source = 'ask';
+          vaLog('mcp_task', { text, task: askText, server: enabled.serverId });
+        } else if (!intent && looksLikeVoiceCommand(text)) {
+          // Remote parse только если фраза похожа на команду. Вопросы идут сразу в ask.
           const remote = await parseIntentRemote(text);
           if (remote && remote.id !== 'unknown') {
             intent = remote;
@@ -207,8 +255,14 @@ export default function VoiceAssistantController() {
 
         // Свободный вопрос → streaming LLM сразу, озвучка после проверки голоса
         if (!intent || intent.id === 'unknown') {
-          vaLog('fallback_ask_live', { text });
-          publishStatus({ phase: 'speaking', lastHeard: text });
+          const chatId = stateRef.current.currentChatId;
+          const toolIds =
+            d.canUseMcp && chatId ? getMcpToolIdsForChat(chatId) : [];
+          vaLog('fallback_ask_live', { text: askText, toolIds });
+          publishStatus({
+            phase: toolIds.length ? 'executing' : 'speaking',
+            lastHeard: text,
+          });
           speakStartedAtRef.current = Date.now();
 
           if (sileroOkRef.current === null) {
@@ -222,7 +276,7 @@ export default function VoiceAssistantController() {
           }
 
           const handle = startLiveAsk(
-            text,
+            askText,
             {
               voice_id: s.voiceId,
               voice_speaker: s.voiceSpeaker,
@@ -233,6 +287,11 @@ export default function VoiceAssistantController() {
             },
             {
               waitUntilSpeak: ownerPromise,
+              toolIds,
+              chatId,
+              onStatus: (phase) => {
+                if (phase === 'executing') publishStatus({ phase: 'executing' });
+              },
               onToken: (_chunk, full) => {
                 publishStatus({ lastAnswer: full, phase: 'speaking' });
                 speakStartedAtRef.current = speakStartedAtRef.current || Date.now();
@@ -249,6 +308,7 @@ export default function VoiceAssistantController() {
           );
           liveAskRef.current = handle;
           const [isOwner, answer] = await Promise.all([ownerPromise, handle.done]);
+          const wasAborted = handle.aborted();
           liveAskRef.current = null;
           if (!isOwner) {
             ignoreNotOwner();
@@ -257,10 +317,10 @@ export default function VoiceAssistantController() {
           if (answer) {
             vaLog('answer', { text, answer: answer.slice(0, 200) });
             publishStatus({ lastCommand: text, lastAnswer: answer });
-          } else {
+          } else if (!wasAborted) {
             vaWarn('intent_unknown_or_empty', { text });
             if (!isLiveTtsSpeaking()) {
-              const msg = 'Не поняла. Повторите вопрос.';
+              const msg = 'Не удалось получить ответ. Повторите вопрос.';
               appendVaHistory('assistant', msg, 'confirm');
               await speakConfirmation(msg);
             }
@@ -294,6 +354,7 @@ export default function VoiceAssistantController() {
           showNotification: d.showNotification,
           token: d.token,
           confirmTts: s.confirmTts,
+          canUseMcp: d.canUseMcp,
         });
 
         if (result.ok) {
@@ -800,7 +861,8 @@ export default function VoiceAssistantController() {
       if (!settingsRef.current.enabled) return;
       if (document.hidden) {
         vaLog('tab_hidden_pause');
-        liveAskRef.current?.abort();
+        // Микрофон на скрытой вкладке глушим, а уже идущий ответ не обрываем:
+        // MCP на локальной 4B-модели отвечает минутами, и abort давал пустой итог.
         srRef.current?.stop();
         whisperRef.current?.stop();
         micGateRef.current?.stop();

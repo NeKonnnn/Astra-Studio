@@ -59,11 +59,11 @@ FINAL_ANSWER_FROM_CONTEXT_SYSTEM = (
 )
 
 _REALTIME_QUERY_RE = re.compile(
-    r"(?i)\b("
-    r"погод|weather|температур|прогноз|"
-    r"новост|news|курс\b|валют|bitcoin|btc|"
-    r"сейчас|актуальн|сегодня|real[- ]?time|на данный момент"
-    r")\b"
+    r"(?i)("
+    r"погод\w*|weather|температур\w*|прогноз\w*|"
+    r"новост\w*|news|курс\b|валют\w*|bitcoin|btc|"
+    r"сейчас|актуальн\w*|сегодня|real[- ]?time|на данный момент"
+    r")"
 )
 
 _FC_NUDGE_MARKERS = (
@@ -87,6 +87,51 @@ def _call_fingerprint(call: dict) -> str:
     except Exception:
         params_s = str(params)
     return f"{name}:{params_s}"
+
+
+def _with_leading_system(messages: List[Dict[str, Any]], instruction: str) -> List[Dict[str, Any]]:
+    """Qwen/llama.cpp принимают system только первым сообщением.
+
+    Вторая system-роль даёт HTTP 500 «System message must be at the beginning»,
+    и финальный ответ после MCP не собирается.
+    """
+    out = [dict(msg) if isinstance(msg, dict) else msg for msg in messages]
+    text = (instruction or "").strip()
+    if not text:
+        return out
+    if out and isinstance(out[0], dict) and out[0].get("role") == "system":
+        prev = str(out[0].get("content") or "").strip()
+        out[0] = {**out[0], "content": f"{text}\n\n{prev}".strip()}
+        return out
+    return [{"role": "system", "content": text}, *out]
+
+
+def _fallback_answer_from_tools(messages: List[Dict[str, Any]]) -> str:
+    """Короткий ответ из уже полученных Tool results, если финальный вызов модели упал."""
+    blobs: List[str] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        content = str(msg.get("content") or "")
+        if content.startswith("Tool results:"):
+            blobs.append(content[len("Tool results:") :].strip())
+    if not blobs:
+        return ""
+    raw = "\n".join(blobs)
+    descriptions: List[str] = []
+    for item in re.findall(r'"description"\s*:\s*"((?:\\.|[^"\\])*)"', raw):
+        try:
+            piece = json.loads(f'"{item}"')
+        except Exception:
+            piece = item
+        piece = re.sub(r"\s+", " ", str(piece)).strip()
+        if piece and piece not in descriptions:
+            descriptions.append(piece)
+        if len(descriptions) >= 2:
+            break
+    if descriptions:
+        return " ".join(descriptions)[:400]
+    return re.sub(r"\s+", " ", raw).strip()[:400]
 
 
 def _strip_fc_nudges(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -133,25 +178,26 @@ async def _generate_final_answer(
     """Финальный ответ пользователю; после tools — жёстко опираемся на Tool results.
 
     Returns:
-        (text, streamed) — streamed=True, если ушёл через provider.stream_chat.
+        (text, streamed) — streamed=True, только если stream_chat отдал хотя бы один токен.
     """
     messages = _strip_fc_nudges(list(working_messages))
     if tool_calls_executed > 0:
-        messages = [{"role": "system", "content": FINAL_ANSWER_SYSTEM}, *messages]
+        messages = _with_leading_system(messages, FINAL_ANSWER_SYSTEM)
     else:
-        messages = [
-            {"role": "system", "content": FINAL_ANSWER_FROM_CONTEXT_SYSTEM},
-            *messages,
-        ]
+        messages = _with_leading_system(messages, FINAL_ANSWER_FROM_CONTEXT_SYSTEM)
     if stream_callback is not None and hasattr(provider, "stream_chat"):
+        streamed_any = False
 
         def _cb(chunk, acc, stream_role: str = "content"):
+            nonlocal streamed_any
             if callable(should_stop):
                 try:
                     if should_stop():
                         return False
                 except Exception:
                     pass
+            if chunk and stream_role not in {"reasoning", "heartbeat"}:
+                streamed_any = True
             return stream_callback(chunk, acc, stream_role)
 
         text = await provider.stream_chat(
@@ -162,14 +208,35 @@ async def _generate_final_answer(
             max_tokens=max_tokens,
             request_extra=request_extra,
         )
-        return (text or ""), True
-    text = await provider.chat(
-        messages,
-        model_id,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        request_extra=request_extra,
-    )
+        from backend.llm_providers.routing import is_llm_outage_text
+
+        if streamed_any and (text or "").strip() and not is_llm_outage_text(text):
+            return (text or ""), True
+        # Стрим закрылся без токенов: один обычный запрос, иначе голос получает пустой ответ.
+        log.warning("prompt_json_fc: final stream produced no tokens, retrying without stream")
+        try:
+            text = await provider.chat(
+                messages,
+                model_id,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                request_extra=request_extra,
+            )
+        except Exception:
+            log.exception("prompt_json_fc: final answer retry failed")
+            text = _fallback_answer_from_tools(working_messages)
+        return (text or ""), False
+    try:
+        text = await provider.chat(
+            messages,
+            model_id,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            request_extra=request_extra,
+        )
+    except Exception:
+        log.exception("prompt_json_fc: final answer failed")
+        text = _fallback_answer_from_tools(working_messages)
     return (text or ""), False
 
 
@@ -253,6 +320,20 @@ async def run_prompt_json_fc(
     limit = max(1, max_iterations)
     model_label = f"{getattr(provider, 'id', '')}/{model_id}".strip("/")
     for iteration in range(limit):
+        if callable(should_stop):
+            try:
+                if should_stop():
+                    log.info("prompt_json_fc: stopped before step %s", iteration + 1)
+                    return AgentLoopResult(
+                        content="",
+                        tool_calls_executed=tool_calls_executed,
+                        mode="stopped",
+                        iterations=iteration,
+                        new_messages=working_messages[len(messages) :],
+                        attachments=attachments,
+                    )
+            except Exception:
+                log.debug("prompt_json_fc: should_stop check failed", exc_info=True)
         step = iteration + 1
         prompt = _render_tools_prompt(tools)
         fc_messages = [
@@ -510,7 +591,12 @@ async def run_prompt_json_fc(
             # заново: 25.09 оба проверочных субагента отработали по два раза.
             # Один толчок сохраняет смысл (экспорт после поиска и т.п.), дальше
             # слово модели «готово» - окончательное.
-            if tool_calls_executed > 0 and step < limit and not nudged_continue:
+            if (
+                tool_calls_executed > 0
+                and step < limit
+                and not nudged_continue
+                and not _query_needs_live_tools(user_query)
+            ):
                 nudged_continue = True
                 working_messages.append(
                     {
@@ -528,7 +614,7 @@ async def run_prompt_json_fc(
                 limit=limit,
                 kind="chat_final",
                 model=model_label,
-                messages_count=len(working_messages) + (1 if tool_calls_executed else 0),
+                messages_count=len(working_messages),
             )
             t_final = time.perf_counter()
             final, streamed = await _generate_final_answer(
@@ -924,7 +1010,7 @@ async def run_prompt_json_fc(
         limit=limit,
         kind="chat_final",
         model=model_label,
-        messages_count=len(working_messages) + (1 if tool_calls_executed else 0),
+        messages_count=len(working_messages),
     )
     t_final = time.perf_counter()
     final, streamed = await _generate_final_answer(

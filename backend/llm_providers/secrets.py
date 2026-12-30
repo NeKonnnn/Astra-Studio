@@ -1,16 +1,14 @@
 """
 Управление секретами LLM-провайдеров.
 
-Политика: **только ENV**. Никаких JSON-файлов с ключами на диске
-(согласовано с пользователем). UI в настройках показывает, какой
-именно ``api_key_env`` ожидается провайдером и выставлен ли он.
+Порядок чтения ключа:
 
-Соглашение об именах ENV:
+1. ENV: явный ``api_key_env`` или, для openai/anthropic/openrouter,
+   ``LLM_PROVIDER_<ID_UPPER>_API_KEY``.
+2. Если ENV пуст — ключ, который администратор сохранил в UI
+   (файл на томе uploads, полный ключ в ответы API не попадает).
 
-- Если в конфиге провайдера явно задано ``api_key_env: MY_VAR`` —
-  используется эта переменная.
-- Иначе для провайдеров external kind (openai/anthropic/openrouter)
-  подставляется дефолтное имя ``LLM_PROVIDER_<ID_UPPER>_API_KEY``.
+UI в настройках показывает маску и признак, что ключ задан.
 """
 
 from __future__ import annotations
@@ -37,21 +35,23 @@ def read_api_key(
     provider_kind: str,
 ) -> Optional[str]:
     """
-    Возвращает API-ключ из ENV.
+    Возвращает API-ключ: сначала ENV, затем ключ из UI.
 
     - Если задан ``api_key_env`` — читает оттуда.
     - Если kind ∈ external и явного env нет — fallback на
       ``LLM_PROVIDER_<ID>_API_KEY``.
-    - Иначе (llm-svc/vllm/ollama/litellm — ключ не обязателен) возвращает
-      то, что в явно указанной env (может быть None).
+    - Если ENV пуст, берётся ключ, сохранённый администратором в UI.
     """
     name = (api_key_env or "").strip()
     if not name and provider_kind in _API_KEY_KINDS:
         name = default_env_name_for_provider(provider_id)
-    if not name:
-        return None
-    val = os.getenv(name)
-    return val.strip() if val else None
+    if name:
+        val = os.getenv(name)
+        if val and val.strip():
+            return val.strip()
+    from .cloud_store import read_ui_api_key
+
+    return read_ui_api_key(provider_id)
 
 
 def mask_api_key(value: Optional[str]) -> Optional[str]:
@@ -76,7 +76,11 @@ def describe_secret_status(
     expected_env = (api_key_env or "").strip()
     if not expected_env and provider_kind in _API_KEY_KINDS:
         expected_env = default_env_name_for_provider(provider_id)
-    value = os.getenv(expected_env) if expected_env else None
+    value = os.getenv(expected_env).strip() if expected_env and os.getenv(expected_env) else None
+    if not value:
+        from .cloud_store import read_ui_api_key
+
+        value = read_ui_api_key(provider_id)
     is_required = provider_kind in _API_KEY_KINDS
     return {
         "api_key_env": expected_env or None,

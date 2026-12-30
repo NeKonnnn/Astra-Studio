@@ -44,6 +44,7 @@ export type VoiceIntentId =
   | 'sendMessage'
   | 'stopGeneration'
   | 'toggleMcp'
+  | 'listMcp'
   | 'selectAgent'
   | 'selectSkill'
   | 'selectKnowledgeBase'

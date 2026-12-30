@@ -111,6 +111,23 @@ class TestHelpers:
         assert h._find_tool("add", [TOOL]) is TOOL
         assert h._find_tool("zzz", [TOOL]) is None
 
+    def test_realtime_query_matches_weather_stems(self):
+        assert h._query_needs_live_tools("какая погода в москве") is True
+        assert h._query_needs_live_tools("какая сейчас погода в москве") is True
+        assert h._query_needs_live_tools("2+2?") is False
+
+    def test_with_leading_system_merges_into_first_message(self):
+        merged = h._with_leading_system(
+            [
+                {"role": "system", "content": "Ты голосовой помощник."},
+                {"role": "user", "content": "погода"},
+            ],
+            h.FINAL_ANSWER_SYSTEM,
+        )
+        assert [msg["role"] for msg in merged] == ["system", "user"]
+        assert merged[0]["content"].startswith("Ответь на запрос пользователя")
+        assert "Ты голосовой помощник." in merged[0]["content"]
+
 
 class TestModelChoice:
     async def test_explicit_fc_model_wins(self, env):
@@ -213,11 +230,75 @@ class TestNudgeAndLimit:
         res = await run(env, max_iterations=2)
         assert res.iterations == 2 and not any("likely not finished" in m["content"] for m in res.new_messages)
 
+    async def test_realtime_empty_after_tools_skips_continue_nudge(self, env):
+        env.provider = FakeProvider([fc({"name": "add"}), fc()], final="в Москве около нуля")
+        res = await run(
+            env,
+            messages=[{"role": "user", "content": "какая сейчас погода в москве"}],
+            max_iterations=5,
+        )
+        assert res.iterations == 2 and res.content.startswith("в Москве около нуля")
+        assert not any("already answer the user" in str(m.get("content") or "") for m in res.new_messages)
+
+    async def test_final_answer_keeps_single_leading_system_message(self, env):
+        env.provider = FakeProvider([fc({"name": "add"}), fc()], final="Будет 4")
+        await run(
+            env,
+            messages=[
+                {"role": "system", "content": "Ты голосовой помощник."},
+                {"role": "user", "content": "какая сейчас погода в москве"},
+            ],
+            max_iterations=5,
+        )
+        final_messages = env.provider.chat_calls[0][0]
+        roles = [msg["role"] for msg in final_messages]
+        assert roles[0] == "system" and roles.count("system") == 1
+        assert "Ответь на запрос пользователя" in final_messages[0]["content"]
+        assert "Ты голосовой помощник." in final_messages[0]["content"]
+
+    async def test_final_answer_falls_back_to_tool_results_when_model_fails(self, env):
+        class BoomProvider(FakeProvider):
+            async def chat(self, messages, model_id, **kw):
+                raise RuntimeError("System message must be at the beginning.")
+
+        env.provider = BoomProvider([fc({"name": "add"}), fc()])
+        res = await run(
+            env,
+            messages=[{"role": "user", "content": "какая сейчас погода в москве"}],
+            max_iterations=5,
+        )
+        assert "result: 4" in res.content
+
+    async def test_empty_final_stream_retries_without_stream(self, env):
+        class StreamProvider(FakeProvider):
+            async def stream_chat(self, messages, model_id, callback, **kw):
+                return ""
+
+        env.provider = StreamProvider([fc(), fc()], final="ответ после повтора")
+        streamed = []
+
+        def _cb(chunk, acc, role="content"):
+            streamed.append(chunk)
+            return True
+
+        res = await run(env, stream_callback=_cb)
+        assert res.content == "ответ после повтора"
+        assert res.content_streamed is False
+        assert env.provider.chat_calls
+        assert streamed == []
+
     async def test_iteration_limit_forces_final_answer(self, env):
         env.provider = FakeProvider([fc({"name": "add"}), fc({"name": "add"})], final="по лимиту")
         res = await run(env, max_iterations=2)
         assert res.content.startswith("по лимиту") and res.iterations == 2 and res.tool_calls_executed == 2
         assert len(env.provider.chat_calls) == 1
+
+    async def test_should_stop_exits_before_next_step(self, env):
+        env.provider = FakeProvider([fc({"name": "add"}), fc()], final="не должен вызваться")
+        res = await run(env, should_stop=lambda: True, max_iterations=5)
+        assert res.mode == "stopped" and res.content == ""
+        assert env.provider.completion_calls == []
+        assert env.provider.chat_calls == []
 
     async def test_zero_limit_runs_at_least_once(self, env):
         env.provider = FakeProvider([fc()], final="ok")

@@ -119,7 +119,7 @@ class LLMProviderConfig(BaseModel):
     #: подставим дефолт из _DEFAULT_BASE_URLS. Для локальных (llm-svc/vllm/ollama/
     #: litellm/openai-compat) base_url обязателен.
     base_url: str = Field(default="", description="HTTP base URL без завершающего /")
-    #: ENV с API-ключом. Чтение строго из os.environ, никакого диска.
+    #: ENV с API-ключом. Если переменная пуста, берётся ключ, сохранённый в UI.
     api_key_env: Optional[str] = None
     #: Для провайдеров без свапа (vLLM): имя единственной обслуживаемой модели.
     #: Если задано — провайдер будет считать пул пустым, кроме этой модели.
@@ -211,8 +211,7 @@ class LLMProvider(abc.ABC):
     # ---- credentials ------------------------------------------------------
 
     def get_api_key(self) -> Optional[str]:
-        """Читает API-ключ строго из ENV. Имя env берётся из конфига или
-        выводится из kind/id для external-провайдеров (см. secrets.py)."""
+        """Читает API-ключ: сначала ENV, затем ключ из UI (см. secrets.py)."""
         from .secrets import read_api_key
         return read_api_key(
             api_key_env=self._config.api_key_env,

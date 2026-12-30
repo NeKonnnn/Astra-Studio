@@ -41,4 +41,15 @@ describe('matchLocalIntent gallery navigation', () => {
   it('keeps a free question unmatched', () => {
     expect(matchLocalIntent('какая погода в москве')).toBeNull();
   });
+
+  it('lists and enables MCP servers by voice', () => {
+    expect(matchLocalIntent('покажи mcp')?.id).toBe('listMcp');
+    expect(matchLocalIntent('какие mcp подключены')?.id).toBe('listMcp');
+    expect(matchLocalIntent('список mcp')?.id).toBe('listMcp');
+    expect(matchLocalIntent('используй mcp')?.id).toBe('listMcp');
+    expect(matchLocalIntent('используй mcp jira')?.id).toBe('toggleMcp');
+    expect(matchLocalIntent('используй mcp jira')?.params?.server).toBe('jira');
+    expect(matchLocalIntent('включи mcp jira')?.params?.enabled).toBe(true);
+    expect(matchLocalIntent('открой mcp')?.params?.panel).toBe('mcp');
+  });
 });

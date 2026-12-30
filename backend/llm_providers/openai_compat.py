@@ -1613,6 +1613,25 @@ class OpenAICompatProvider(LLMProvider):
                 err.get("reason"),
                 self._safe_auth_diag(headers),
             )
+            configured_fallback = [
+                str(m).strip() for m in (self._config.models or []) if str(m or "").strip()
+            ]
+            if configured_fallback and bool((self._config.extra or {}).get("cloud_api")):
+                logger.warning(
+                    "Provider %s /v1/models failed (%s); fallback на модели из настроек: %s",
+                    self.id,
+                    e,
+                    configured_fallback,
+                )
+                return [
+                    ModelInfo(
+                        provider_id=self.id,
+                        model_id=mid,
+                        display_name=mid,
+                        extra={"synthetic": True, "reason": f"fallback:{type(e).__name__}"},
+                    )
+                    for mid in configured_fallback
+                ]
             if static:
                 logger.warning(
                     "Provider %s /v1/models failed (%s); fallback на static_model=%r",

@@ -39,6 +39,23 @@ describe('VoiceAssistantStatusChip', () => {
     expect(localStorage.getItem('astra_voice_assistant_widget_collapsed')).toBe('0');
   });
 
+  it('не дублирует последний ответ под историей', () => {
+    localStorage.setItem(
+      'astra_voice_assistant_history_v1',
+      JSON.stringify([
+        { id: '1', role: 'user', text: 'какая сейчас погода в москве', at: 1 },
+        { id: '2', role: 'assistant', text: 'В Москве около нуля.', at: 2 },
+      ]),
+    );
+    render(
+      <VoiceAssistantStatusChip
+        enabled
+        status={{ ...STATUS, lastAnswer: 'В Москве около нуля.' }}
+      />,
+    );
+    expect(screen.getAllByText('В Москве около нуля.')).toHaveLength(1);
+  });
+
   it('не сворачивает окно, если наушники перетащили', () => {
     render(<VoiceAssistantStatusChip enabled status={STATUS} />);
     const btn = screen.getByRole('button', { name: 'Свернуть голосового помощника' });

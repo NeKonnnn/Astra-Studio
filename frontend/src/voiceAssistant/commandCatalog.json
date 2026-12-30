@@ -309,15 +309,36 @@
       ]
     },
     {
+      "id": "listMcp",
+      "confirmPhrase": "Смотрю MCP",
+      "phrases": [
+        { "text": "покажи mcp" },
+        { "text": "покажи mcp серверы" },
+        { "text": "покажи список mcp" },
+        { "text": "список mcp" },
+        { "text": "какие mcp" },
+        { "text": "какие mcp подключены" },
+        { "text": "какие mcp включены" },
+        { "text": "какие mcp серверы" },
+        { "text": "покажи подключенные mcp" },
+        { "text": "покажи подключённые mcp" },
+        { "text": "статус mcp" },
+        { "text": "используй mcp" }
+      ]
+    },
+    {
       "id": "toggleMcp",
       "confirmPhrase": "Обновляю MCP",
       "slots": [
         { "text": "включи mcp {server}", "params": { "enabled": true } },
         { "text": "подключи mcp {server}", "params": { "enabled": true } },
         { "text": "открой mcp {server}", "params": { "enabled": true } },
+        { "text": "используй mcp {server}", "params": { "enabled": true } },
+        { "text": "выбери mcp {server}", "params": { "enabled": true } },
         { "text": "выключи mcp {server}", "params": { "enabled": false } },
         { "text": "отключи mcp {server}", "params": { "enabled": false } },
         { "text": "включи mcp сервер {server}", "params": { "enabled": true } },
+        { "text": "используй mcp сервер {server}", "params": { "enabled": true } },
         { "text": "выключи mcp сервер {server}", "params": { "enabled": false } }
       ]
     },

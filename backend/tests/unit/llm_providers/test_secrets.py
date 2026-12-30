@@ -7,6 +7,11 @@ from backend.llm_providers import secrets
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def _isolate_ui_keys(tmp_path, monkeypatch):
+    monkeypatch.setenv("LLM_CLOUD_STORE_DIR", str(tmp_path))
+
+
 class TestEnvName:
     @pytest.mark.parametrize(
         ("provider_id", "expected"),

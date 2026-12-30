@@ -12,8 +12,8 @@ import {
   ASTRA_REQUEST_DELETE_CURRENT_CHAT,
 } from '../constants/hotkeys';
 import { authFetch, getApiUrl, API_ENDPOINTS } from '../config/api';
-import { fetchMcpServers } from '../mcp/api';
 import { toggleMcpServerForChat } from '../mcp/selectionStorage';
+import { describeMcpForVoice, resolveMcpServerId } from './mcpVoice';
 import { clearActiveAgent } from '../utils/clearActiveAgent';
 import { persistAgentMcpConfig } from '../utils/applyAgentMcp';
 import { fetchMergedUserAgents } from '../utils/fetchMergedUserAgents';
@@ -42,6 +42,7 @@ export type IntentExecutorDeps = {
   showNotification: (type: 'success' | 'error' | 'info' | 'warning', message: string) => void;
   token?: string | null;
   confirmTts: boolean;
+  canUseMcp?: boolean;
 };
 
 const GALLERY_PATH_ALIASES: Record<string, string> = {
@@ -62,26 +63,6 @@ function openChatGear(panel: VoiceGearPanel = 'main'): void {
   window.dispatchEvent(
     new CustomEvent(ASTRA_OPEN_CHAT_GEAR, { detail: { panel } }),
   );
-}
-
-async function resolveMcpServerId(serverQuery: string): Promise<string | null> {
-  const q = normalizeSpeechText(serverQuery);
-  if (!q) return null;
-  try {
-    const servers = await fetchMcpServers();
-    const exact = servers.find(
-      (s) =>
-        normalizeSpeechText(s.id) === q ||
-        normalizeSpeechText(s.display_name || '') === q,
-    );
-    if (exact) return exact.id;
-    const fuzzy = servers.find(
-      (s) => fuzzyIncludes(s.id, q) || fuzzyIncludes(s.display_name || '', q),
-    );
-    return fuzzy?.id || null;
-  } catch {
-    return null;
-  }
 }
 
 async function selectAgentByName(
@@ -319,7 +300,17 @@ export async function executeVoiceIntent(
         deps.sendMessage(text, chatId, true);
         break;
       }
+      case 'listMcp': {
+        if (deps.canUseMcp === false) {
+          return { ok: false, confirmPhrase: 'MCP недоступен', error: 'mcp_forbidden' };
+        }
+        confirm = await describeMcpForVoice(deps.state.currentChatId);
+        break;
+      }
       case 'toggleMcp': {
+        if (deps.canUseMcp === false) {
+          return { ok: false, confirmPhrase: 'MCP недоступен', error: 'mcp_forbidden' };
+        }
         const chatId = deps.state.currentChatId;
         if (!chatId) return { ok: false, confirmPhrase: 'Нет активного чата', error: 'no_chat' };
         const serverQuery = String(intent.params?.server || '').trim();

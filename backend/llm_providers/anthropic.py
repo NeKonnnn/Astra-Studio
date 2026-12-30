@@ -133,9 +133,27 @@ class AnthropicProvider(LLMProvider):
                         extra={k: v for k, v in row.items() if k != "id"},
                     )
                 )
+            configured = [
+                str(m).strip() for m in (self._config.models or []) if str(m or "").strip()
+            ]
+            if configured:
+                items = [m for m in items if m.model_id in configured]
             return items
         except Exception as e:
             logger.error("[%s:anthropic] list_models error: %s", self.id, e)
+            configured = [
+                str(m).strip() for m in (self._config.models or []) if str(m or "").strip()
+            ]
+            if configured and bool((self._config.extra or {}).get("cloud_api")):
+                return [
+                    ModelInfo(
+                        provider_id=self.id,
+                        model_id=mid,
+                        display_name=mid,
+                        extra={"synthetic": True, "reason": f"fallback:{type(e).__name__}"},
+                    )
+                    for mid in configured
+                ]
             return []
 
     async def ensure_model_loaded(self, model_id: str) -> bool:

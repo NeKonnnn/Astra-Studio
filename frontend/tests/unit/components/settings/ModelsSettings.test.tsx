@@ -32,6 +32,10 @@ jest.mock('@/components/settings/ImageGenerationSettingsSection', () => ({
   __esModule: true,
   default: () => <div data-testid="image-gen-section">image-gen</div>,
 }));
+jest.mock('@/components/settings/CloudModelsSettings', () => ({
+  __esModule: true,
+  default: () => <div data-testid="cloud-models-section">cloud-models</div>,
+}));
 jest.mock('@/components/ModelSettingsFields', () => ({
   __esModule: true,
   default: ({ value, onChange, maxValues, defaults }: any) => (

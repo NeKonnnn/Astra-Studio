@@ -792,10 +792,14 @@ class McpAgentLoop:
         t_final = time.perf_counter()
         streamed = False
         if stream_callback is not None and hasattr(provider, "stream_chat"):
+            streamed_any = False
 
             def _cb(chunk, acc, stream_role: str = "content"):
+                nonlocal streamed_any
                 if _is_stopped(should_stop):
                     return False
+                if chunk and stream_role not in {"reasoning", "heartbeat"}:
+                    streamed_any = True
                 return stream_callback(chunk, acc, stream_role)
 
             final = await provider.stream_chat(
@@ -806,7 +810,19 @@ class McpAgentLoop:
                 max_tokens=max_tokens,
                 request_extra=req_extra,
             )
-            streamed = True
+            from backend.llm_providers.routing import is_llm_outage_text
+
+            if streamed_any and (final or "").strip() and not is_llm_outage_text(final):
+                streamed = True
+            else:
+                log.warning("native MCP: final stream produced no tokens, retrying without stream")
+                final = await provider.chat(
+                    final_messages,
+                    model_id,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    request_extra=req_extra,
+                )
         else:
             final = await provider.chat(
                 final_messages,

@@ -21,6 +21,19 @@ def test_catalog_understands_synonyms_fillers_and_typos():
     assert match_rules("какая погода в москве") is None
 
 
+def test_mcp_list_and_use_phrases():
+    assert match_rules("покажи mcp")["intent"] == "listMcp"
+    assert match_rules("какие mcp подключены")["intent"] == "listMcp"
+    assert match_rules("список mcp")["intent"] == "listMcp"
+    assert match_rules("используй mcp")["intent"] == "listMcp"
+    used = match_rules("используй mcp jira")
+    assert used["intent"] == "toggleMcp"
+    assert used["params"]["server"] == "jira"
+    assert used["params"]["enabled"] is True
+    assert match_rules("открой mcp")["intent"] == "openToolsPanel"
+    assert match_rules("сделай задачу создать тикет с помощью mcp jira") is None
+
+
 def test_gallery_navigation_uses_gallery_tabs():
     assert match_rules("открой галерею агентов")["params"]["path"] == "/gallery?tab=agents"
     assert match_rules("открой галерею скиллов")["params"]["path"] == "/gallery?tab=skills"

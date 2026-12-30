@@ -323,6 +323,8 @@ def _parse_configs_from_settings(
          llm-svc-провайдером с id = host.id, base_url = host.base_url.
       5. Единственный URL ``settings.llm_service.base_url`` → один llm-svc
          с id="local-llmsvc".
+      6. Облачные провайдеры, сохранённые администратором в UI
+         (добавляются в конец и не меняют default).
 
     Возвращает (configs, default_provider_id_or_None).
     """
@@ -424,6 +426,21 @@ def _parse_configs_from_settings(
                         default_id = "local-llmsvc"
                     except Exception:
                         logger.exception("Автомиграция single base_url=%r")
+    try:
+        from .cloud_store import cloud_provider_configs
+
+        known_ids = {c.id for c in configs}
+        for item in cloud_provider_configs():
+            if item["id"] in known_ids:
+                logger.warning(
+                    "Облачный провайдер id=%r уже задан в конфиге, запись из UI пропущена",
+                    item["id"],
+                )
+                continue
+            configs.append(LLMProviderConfig(**item))
+            known_ids.add(item["id"])
+    except Exception:
+        logger.exception("Не удалось подключить облачные провайдеры из UI")
     seen: Dict[str, LLMProviderConfig] = {}
     for c in configs:
         if c.id in seen:

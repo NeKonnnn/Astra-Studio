@@ -15,11 +15,12 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
-def _clean_env(monkeypatch):
+def _clean_env(monkeypatch, tmp_path):
     for name in list(os.environ):
         if name.startswith("LLM_PROVIDER_") or name in ("LLM_PROVIDERS_JSON", "DEFAULT_LLM_PROVIDER"):
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(reg, "_registry", None)
+    monkeypatch.setenv("LLM_CLOUD_STORE_DIR", str(tmp_path))
 
 
 def settings(**kw):
@@ -112,6 +113,20 @@ class TestParseConfigsFromSettings:
         assert [c.id for c in configs] == ["a"]
         assert configs[0].api_key_env == "A_ENV"
         assert default == "a"
+
+    def test_ui_cloud_provider_is_appended_and_does_not_replace_default(self, monkeypatch):
+        from backend.llm_providers import cloud_store
+
+        monkeypatch.setenv("LLM_PROVIDER_LOCAL_KIND", "llm-svc")
+        monkeypatch.setenv("LLM_PROVIDER_LOCAL_BASE_URL", "http://llm.local")
+        cloud_store.save_ui_api_key("deepseek", "sk-deepseek-secret-value")
+        cloud_store.upsert_saved_provider({"id": "deepseek", "base_url": "https://api.deepseek.com"})
+
+        configs, default = reg._parse_configs_from_settings(settings())
+
+        assert [c.id for c in configs] == ["LOCAL", "deepseek"]
+        assert default == "LOCAL"
+        assert configs[1].extra.get("cloud_api") is True
 
     def test_json_env_must_be_a_list(self, monkeypatch):
         monkeypatch.setenv("LLM_PROVIDERS_JSON", '{"id": "x"}')

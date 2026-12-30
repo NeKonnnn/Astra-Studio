@@ -43,6 +43,37 @@ def _models_available_cache_seconds() -> int:
     return get_settings().model_health.models_available_cache_seconds
 
 
+def invalidate_models_available_cache() -> None:
+    """Сбрасывает кэш /api/models после смены облачных ключей."""
+    global _models_available_cache_payload, _models_available_cache_ts
+    _models_available_cache_payload = None
+    _models_available_cache_ts = 0.0
+
+
+_CLOUD_NON_CHAT_HINTS = (
+    "embedding",
+    "embed-",
+    "whisper",
+    "tts-",
+    "-tts",
+    "speech",
+    "dall-e",
+    "dalle",
+    "gpt-image",
+    "sora",
+    "moderation",
+    "transcribe",
+)
+
+
+def _is_cloud_chat_model(provider, model_id: str) -> bool:
+    extra = getattr(getattr(provider, "config", None), "extra", None) or {}
+    if not extra.get("cloud_api"):
+        return True
+    name = (model_id or "").strip().lower()
+    return not any(hint in name for hint in _CLOUD_NON_CHAT_HINTS)
+
+
 def _avatar_url_for_local_model(model_id: str) -> Optional[str]:
     """Читает sidecar аватара рядом с GGUF в models/llm (если модель качали через UI)."""
     try:
@@ -249,7 +280,7 @@ async def get_available_models(
                         not_for_chat,
                     )
                 for m in models:
-                    if not _is_chat_model(m.model_id):
+                    if not _is_chat_model(m.model_id) or not _is_cloud_chat_model(provider, m.model_id):
                         continue
                     extra = dict(m.extra or {})
                     avatar_url = extra.pop("avatar_url", None) or _avatar_url_for_local_model(
@@ -281,7 +312,15 @@ async def get_available_models(
                     )
                 return (rows, None)
 
-            chat_providers = [p for p in registry.all() if _is_chat_provider(p)]
+            chat_providers = [
+                p
+                for p in registry.all()
+                if _is_chat_provider(p)
+                and not (
+                    bool((getattr(p, "config", None) and p.config.extra or {}).get("cloud_api"))
+                    and not p.has_api_key()
+                )
+            ]
             skipped = [p.id for p in registry.all() if p not in chat_providers]
             if skipped:
                 log_on_change(

@@ -148,7 +148,7 @@ export default function VoiceAssistantStatusChip({ status, enabled, onToggleMic 
   const lastHistoryText = history.length ? history[history.length - 1]?.text : '';
   const liveHeard = status.lastHeard || '';
   const transcript =
-    status.lastAnswer ||
+    (status.lastAnswer && status.lastAnswer !== lastHistoryText ? status.lastAnswer : '') ||
     (liveHeard && liveHeard !== lastHistoryText ? liveHeard : '') ||
     '';
 

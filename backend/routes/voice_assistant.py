@@ -112,17 +112,30 @@ async def ask_voice_assistant_stream(
         raise HTTPException(status_code=400, detail="Пустой текст")
 
     async def event_gen():
+        stream = iter_ask_sse(
+            text,
+            ask_agent=ask_agent,
+            model_path=model_path,
+            tool_ids=body.tool_ids,
+            user=_user,
+            chat_id=body.chat_id,
+        )
         try:
-            async for chunk in iter_ask_sse(text, ask_agent=ask_agent, model_path=model_path):
+            async for chunk in stream:
                 if await request.is_disconnected():
                     logger.info("[VA] ask stream client disconnected")
                     break
                 yield chunk
+        except asyncio.CancelledError:
+            logger.info("[VA] ask stream cancelled")
+            raise
         except Exception as e:
             logger.exception("[VA] ask stream generator error")
             import json as _json
 
             yield f"data: {_json.dumps({'type': 'error', 'error': public_error_detail(e)}, ensure_ascii=False)}\n\n"
+        finally:
+            await stream.aclose()
 
     return StreamingResponse(
         event_gen(),

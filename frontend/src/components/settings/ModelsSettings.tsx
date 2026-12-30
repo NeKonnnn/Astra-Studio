@@ -38,6 +38,7 @@ import { MODEL_SETTINGS_SECTION_TITLE_SX, MODEL_SETTINGS_CARD_SX, MODEL_SETTINGS
 import { MODEL_SETTINGS_CHANGED_EVENT } from '../../utils/contextTokens';
 import ImageGenerationSettingsSection from './ImageGenerationSettingsSection';
 import ModelDownloadsSettings from './ModelDownloadsSettings';
+import CloudModelsSettings from './CloudModelsSettings';
 
 type ModelsSettingsProps = {
   /** Открыть аккордеон «Тонкая настройка» и проскроллить к блоку. */
@@ -836,6 +837,8 @@ export default function ModelsSettings({
           </Button>
         </DialogActions>
       </Dialog>
+
+      <CloudModelsSettings isDarkMode={isDarkMode} />
 
       <ImageGenerationSettingsSection
         openComfyUiTab={openImageComfyUi}

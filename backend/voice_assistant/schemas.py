@@ -1,6 +1,6 @@
 """Pydantic-схемы голосового помощника."""
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -18,6 +18,8 @@ class ParseIntentResponse(BaseModel):
 
 class AskRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=2000)
+    tool_ids: Optional[List[str]] = None
+    chat_id: Optional[str] = None
 
 
 class AskResponse(BaseModel):
